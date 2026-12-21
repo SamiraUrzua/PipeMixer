@@ -1,56 +1,126 @@
 import json
-import re
 import subprocess
+import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSocketNotifier, Signal
+from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
+from PySide6.QtGui import QIcon
 
 from libpipewire_wrapper import LibPipewireWrapper
+from store import Store
 
 VIRTUAL_MIC_CONFIGURATION_DIRECTORY = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
+VIRTUAL_MIC_PREFIX = "pipemixertest"
+VIRTUAL_MIC_MEDIA_CLASS = "Audio/Source/Virtual"
+RECONCILE_DELAY_MILLISECONDS = 100
+REFRESH_DELAY_MILLISECONDS = 20
+MEDIA_CLASS_GROUPS = {
+    "Microphones": ("Audio/Source", "Audio/Source/Virtual"),
+    "Apps": ("Stream/Output/Audio",),
+    "Speakers and headphones": ("Audio/Sink",),
+}
+FALLBACK_ICONS_BY_MEDIA_CLASS = {
+    "Audio/Source": "audio-input-microphone",
+    "Audio/Source/Virtual": "audio-input-microphone",
+    "Stream/Output/Audio": "application-x-executable",
+    "Audio/Sink": "audio-speakers",
+}
+ICON_ALIASES = {"chrome": "google-chrome"}
 
 
 class PipewireManager(QObject):
-    node_added = Signal(int, dict)
-    node_removed = Signal(int)
-    node_props_changed = Signal(int, object, object, object)
-    port_added = Signal(int, dict)
-    port_removed = Signal(int)
-    link_added = Signal(int, dict)
-    link_removed = Signal(int)
+    changed = Signal()
 
     def __init__(self):
         super().__init__()
+        self.store = Store()
+        self.nodes = {}
+        self.ports = {}
+        self.links = {}
+        self.volumes = {}
+        self.nodes_awaiting_restore = set()
+
+        self.reconcile_timer = QTimer(self)
+        self.reconcile_timer.setSingleShot(True)
+        self.reconcile_timer.setInterval(RECONCILE_DELAY_MILLISECONDS)
+        self.reconcile_timer.timeout.connect(self.reconcile)
+
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setSingleShot(True)
+        self.refresh_timer.setInterval(REFRESH_DELAY_MILLISECONDS)
+        self.refresh_timer.timeout.connect(self.changed.emit)
+
         self.wrapper = LibPipewireWrapper(
-            on_node_added=self.node_added.emit,
-            on_node_removed=self.node_removed.emit,
-            on_node_props=self.node_props_changed.emit,
-            on_port_added=self.port_added.emit,
-            on_port_removed=self.port_removed.emit,
-            on_link_added=self.link_added.emit,
-            on_link_removed=self.link_removed.emit,
+            on_node_added=self.handle_node_added,
+            on_node_removed=self.handle_node_removed,
+            on_node_props=self.handle_node_props,
+            on_port_added=self.handle_port_added,
+            on_port_removed=self.handle_port_removed,
+            on_link_added=self.handle_link_added,
+            on_link_removed=self.handle_link_removed,
         )
         self.socket_notifier = QSocketNotifier(self.wrapper.get_fd(), QSocketNotifier.Type.Read, self)
         self.socket_notifier.activated.connect(lambda *_: self.wrapper.iterate())
 
-    def set_volume(self, node_id, volume):
-        subprocess.run(["wpctl", "set-volume", str(node_id), str(volume)], check=True)
+    def refresh_ui(self):
+        self.refresh_timer.start()
 
-    def set_mute(self, node_id, muted):
-        subprocess.run(["wpctl", "set-mute", str(node_id), "1" if muted else "0"], check=True)
+    def nodes_for_item(self, item_id):
+        node_name = self.store.items[item_id]["node_name"]
+        return [node_id for node_id, properties in self.nodes.items() if properties.get("node.name") == node_name]
 
-    def create_link(self, output_port_id, input_port_id):
-        self.wrapper.create_link(output_port_id, input_port_id)
+    def item_volume(self, item_id):
+        for node_id in self.nodes_for_item(item_id):
+            if node_id in self.volumes:
+                return self.volumes[node_id]["volume"], self.volumes[node_id]["muted"]
+        return None, None
 
-    def destroy_link(self, link_id):
-        self.wrapper.destroy_object(link_id)
+    def available_nodes(self, media_classes):
+        matched_node_ids = {node_id for item_id in self.store.items for node_id in self.nodes_for_item(item_id)}
+        listed_node_names = set()
+        available = []
+        for node_id, properties in self.nodes.items():
+            if node_id in matched_node_ids or properties["media.class"] not in media_classes:
+                continue
 
-    def create_virtual_mic(self, node_name, display_name):
-        if not re.fullmatch(r"\w+", node_name):
-            raise ValueError(f"Virtual mic node name must only contain letters, digits and underscores: {node_name}")
+            if properties["node.name"] not in listed_node_names:
+                listed_node_names.add(properties["node.name"])
+                available.append((node_id, properties))
+        return available
 
+    def add_item(self, node_id, section):
+        properties = self.nodes[node_id]
+        media_class = properties["media.class"]
+        if media_class.startswith("Stream/"):
+            display_name = properties.get("application.name") or properties["node.name"]
+        else:
+            display_name = properties.get("node.description") or properties["node.name"]
+
+        icon = FALLBACK_ICONS_BY_MEDIA_CLASS[media_class]
+        binary = properties.get("application.process.binary", "")
+        for candidate in (properties.get("application.icon-name"), ICON_ALIASES.get(binary, binary)):
+            if candidate and QIcon.hasThemeIcon(candidate):
+                icon = candidate
+                break
+
+        self.save_new_item(section, properties["node.name"], display_name, icon, False)
+
+    def add_virtual_mic(self, display_name):
+        node_name = f"{VIRTUAL_MIC_PREFIX}_{uuid.uuid4().hex[:8]}"
+
+        self.write_virtual_mic(node_name, display_name)
+
+        self.save_new_item(
+            "outputs",
+            node_name,
+            display_name,
+            FALLBACK_ICONS_BY_MEDIA_CLASS[VIRTUAL_MIC_MEDIA_CLASS],
+            True,
+        )
+
+    def write_virtual_mic(self, node_name, display_name):
         VIRTUAL_MIC_CONFIGURATION_DIRECTORY.mkdir(parents=True, exist_ok=True)
-        configuration_path = VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"pipemixer-{node_name}.conf"
+        configuration_path = VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"{VIRTUAL_MIC_PREFIX}-{node_name}.conf"
         configuration_path.write_text(
             "context.objects = [\n"
             "  {\n"
@@ -59,7 +129,7 @@ class PipewireManager(QObject):
             "      factory.name     = support.null-audio-sink\n"
             f"      node.name        = {node_name}\n"
             f"      node.description = {json.dumps(display_name)}\n"
-            "      media.class      = Audio/Source/Virtual\n"
+            f"      media.class      = {VIRTUAL_MIC_MEDIA_CLASS}\n"
             "      object.linger    = true\n"
             "    }\n"
             "  }\n"
@@ -67,11 +137,176 @@ class PipewireManager(QObject):
         )
         self.wrapper.create_virtual_mic_node(node_name, display_name)
 
-    def destroy_virtual_mic(self, node_id, node_name):
-        configuration_path = VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"pipemixer-{node_name}.conf"
-        configuration_path.unlink(missing_ok=True)
-        self.wrapper.destroy_object(node_id)
+    def save_new_item(self, section, node_name, display_name, icon, is_virtual):
+        item_id = self.store.add_item(section, node_name, display_name, icon, is_virtual)
+        volume, muted = self.item_volume(item_id)
+        self.store.set_volume_state(item_id, volume, muted)
+        self.refresh_ui()
+
+    def remove_item(self, item_id):
+        item = self.store.items[item_id]
+        if item.get("is_virtual"):
+            configuration_path = (
+                VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"{VIRTUAL_MIC_PREFIX}-{item['node_name']}.conf"
+            )
+            configuration_path.unlink(missing_ok=True)
+            for node_id in self.nodes_for_item(item_id):
+                self.wrapper.destroy_object(node_id)
+
+        self.store.remove_item(item_id)
+        self.refresh_ui()
+
+    def rename_item(self, item_id, display_name):
+        item = self.store.items[item_id]
+        if item.get("is_virtual") and item["display_name"] != display_name:
+            for node_id in self.nodes_for_item(item_id):
+                self.wrapper.destroy_object(node_id)
+            self.write_virtual_mic(item["node_name"], display_name)
+
+        self.store.rename_item(item_id, display_name)
+        self.refresh_ui()
+
+    def reassociate_item(self, item_id, node_id):
+        for connection in self.store.connections:
+            if connection["enabled"] and item_id in (connection["source_id"], connection["output_id"]):
+                self.remove_links(connection["source_id"], connection["output_id"])
+
+        self.store.set_node_name(item_id, self.nodes[node_id]["node.name"])
+        self.reconcile_timer.start()
+        self.refresh_ui()
+
+    def set_sources_open(self, item_id, sources_open):
+        self.store.set_sources_open(item_id, sources_open)
+        self.refresh_ui()
+
+    def set_connection(self, source_id, output_id, enabled):
+        is_first_source = not any(connection["output_id"] == output_id for connection in self.store.connections)
+        was_enabled = self.store.set_connection(source_id, output_id, enabled)
+        if is_first_source:
+            self.store.set_sources_open(output_id, True)
+        if was_enabled and not enabled:
+            self.remove_links(source_id, output_id)
+
+        self.reconcile_timer.start()
+        self.refresh_ui()
+
+    def remove_connection(self, source_id, output_id):
+        self.store.remove_connection(source_id, output_id)
+        self.refresh_ui()
+
+    def set_volume(self, item_id, volume):
+        for node_id in self.nodes_for_item(item_id):
+            subprocess.run(["wpctl", "set-volume", str(node_id), str(volume)], check=True)
+
+    def set_mute(self, item_id, muted):
+        for node_id in self.nodes_for_item(item_id):
+            subprocess.run(["wpctl", "set-mute", str(node_id), "1" if muted else "0"], check=True)
+
+    def port_pairs(self, source_id, output_id):
+        pairs = []
+        for source_node_id in self.nodes_for_item(source_id):
+            for output_node_id in self.nodes_for_item(output_id):
+                source_ports, output_ports = [
+                    sorted(
+                        (
+                            (int(properties.get("port.id", 0)), port_id, properties.get("audio.channel"))
+                            for port_id, properties in self.ports.items()
+                            if int(properties["node.id"]) == node_id
+                            and properties["port.direction"] == direction
+                            and properties.get("port.monitor") != "true"
+                        )
+                    )
+                    for node_id, direction in ((source_node_id, "out"), (output_node_id, "in"))
+                ]
+                node_pairs = [
+                    (source_port_id, output_port_id)
+                    for _, source_port_id, source_channel in source_ports
+                    for _, output_port_id, output_channel in output_ports
+                    if source_channel == output_channel or "MONO" in (source_channel, output_channel)
+                ]
+                if not node_pairs:
+                    node_pairs = [(source[1], output[1]) for source, output in zip(source_ports, output_ports)]
+                pairs.extend(node_pairs)
+        return pairs
+
+    def reconcile(self):
+        linked_pairs = set(self.links.values())
+        for connection in self.store.connections:
+            if not connection["enabled"]:
+                continue
+
+            for pair in self.port_pairs(connection["source_id"], connection["output_id"]):
+                if pair not in linked_pairs:
+                    self.wrapper.create_link(*pair)
+                    linked_pairs.add(pair)
+
+    def remove_links(self, source_id, output_id):
+        pairs = set(self.port_pairs(source_id, output_id))
+        for link_id, pair in self.links.items():
+            if pair in pairs:
+                self.wrapper.destroy_object(link_id)
+
+    def handle_node_added(self, node_id, properties):
+        self.nodes[node_id] = properties
+        if any(node_id in self.nodes_for_item(item_id) for item_id in self.store.items):
+            self.nodes_awaiting_restore.add(node_id)
+        self.reconcile_timer.start()
+        self.refresh_ui()
+
+    def handle_node_removed(self, node_id):
+        self.nodes.pop(node_id, None)
+        self.volumes.pop(node_id, None)
+        self.nodes_awaiting_restore.discard(node_id)
+        self.refresh_ui()
+
+    def handle_node_props(self, node_id, volume, muted, channel_volumes):
+        if channel_volumes:
+            volume = max(channel_volumes)
+        if node_id not in self.nodes or (volume is None and muted is None):
+            return
+
+        node_volume = self.volumes.setdefault(node_id, {"volume": None, "muted": None})
+        if volume is not None:
+            node_volume["volume"] = volume
+        if muted is not None:
+            node_volume["muted"] = muted
+
+        restoring = node_id in self.nodes_awaiting_restore
+        self.nodes_awaiting_restore.discard(node_id)
+
+        for item_id, item in self.store.items.items():
+            if node_id not in self.nodes_for_item(item_id):
+                continue
+
+            saved_volume, saved_muted = item["volume"], item["muted"]
+            if restoring and saved_volume is not None:
+                subprocess.run(["wpctl", "set-volume", str(node_id), str(saved_volume)], check=True)
+                if saved_muted is not None:
+                    subprocess.run(["wpctl", "set-mute", str(node_id), "1" if saved_muted else "0"], check=True)
+            else:
+                self.store.set_volume_state(item_id, node_volume["volume"], node_volume["muted"])
+
+        self.refresh_ui()
+
+    def handle_port_added(self, port_id, properties):
+        self.ports[port_id] = properties
+        self.reconcile_timer.start()
+
+    def handle_port_removed(self, port_id):
+        self.ports.pop(port_id, None)
+
+    def handle_link_added(self, link_id, properties):
+        self.links[link_id] = (int(properties["link.output.port"]), int(properties["link.input.port"]))
+        self.refresh_ui()
+
+    def handle_link_removed(self, link_id):
+        self.links.pop(link_id, None)
+        self.reconcile_timer.start()
+        self.refresh_ui()
 
     def close(self):
         self.socket_notifier.setEnabled(False)
+        self.reconcile_timer.stop()
+        self.refresh_timer.stop()
+        self.store.save()
         self.wrapper.close()
