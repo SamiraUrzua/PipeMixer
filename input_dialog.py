@@ -1,11 +1,18 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QListWidget, QListWidgetItem, QVBoxLayout
 
-from pipewire_manager import MEDIA_CLASS_GROUPS
-
 
 class InputDialog(QDialog):
-    def __init__(self, pipewire_manager, parent=None, title="Add source", group_labels=("Microphones", "Apps")):
+    def __init__(
+        self,
+        pipewire_manager,
+        parent=None,
+        title="Add source",
+        groups=(
+            ("Microphones", ("Audio/Source", "Audio/Source/Virtual")),
+            ("Apps", ("Stream/Output/Audio",)),
+        ),
+    ):
         super().__init__(parent)
         self.setObjectName("inputDialog")
         self.setWindowTitle(title)
@@ -14,8 +21,7 @@ class InputDialog(QDialog):
 
         layout = QVBoxLayout(self)
 
-        for group_label in group_labels:
-            media_classes = MEDIA_CLASS_GROUPS[group_label]
+        for group_label, media_classes in groups:
             available_nodes = pipewire_manager.available_nodes(media_classes)
             if not available_nodes:
                 continue
@@ -29,6 +35,13 @@ class InputDialog(QDialog):
                 list_item.setData(Qt.ItemDataRole.UserRole, node_id)
                 source_list.addItem(list_item)
 
+            source_list.setMinimumWidth(
+                source_list.sizeHintForColumn(0)
+                + source_list.verticalScrollBar().sizeHint().width()
+                + 2 * source_list.frameWidth()
+                + 24
+            )
+
             layout.addWidget(QLabel(group_label))
             layout.addWidget(source_list)
             self.source_lists.append(source_list)
@@ -40,6 +53,7 @@ class InputDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.adjustSize()
 
         ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         ok_button.setEnabled(False)

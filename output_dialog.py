@@ -1,8 +1,6 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton, QStackedWidget, QVBoxLayout, QWidget
 
-from pipewire_manager import MEDIA_CLASS_GROUPS
-
 
 class OutputDialog(QDialog):
     def __init__(self, pipewire_manager, parent=None):
@@ -39,10 +37,16 @@ class OutputDialog(QDialog):
 
         self.hardware_list = QListWidget()
         self.hardware_list.setObjectName("hardwareList")
-        for node_id, properties in pipewire_manager.available_nodes(MEDIA_CLASS_GROUPS["Speakers and headphones"]):
+        for node_id, properties in pipewire_manager.available_nodes(("Audio/Sink",)):
             list_item = QListWidgetItem(properties.get("node.description") or properties["node.name"])
             list_item.setData(Qt.ItemDataRole.UserRole, node_id)
             self.hardware_list.addItem(list_item)
+        self.hardware_list.setMinimumWidth(
+            self.hardware_list.sizeHintForColumn(0)
+            + self.hardware_list.verticalScrollBar().sizeHint().width()
+            + 2 * self.hardware_list.frameWidth()
+            + 24
+        )
         self.hardware_list.itemDoubleClicked.connect(self.accept)
         self.pages.addWidget(self.hardware_list)
 
@@ -59,6 +63,7 @@ class OutputDialog(QDialog):
         self.hardware_list.itemSelectionChanged.connect(self.update_ok_button)
         self.pages.currentChanged.connect(self.update_ok_button)
         self.update_ok_button()
+        self.adjustSize()
 
     def update_ok_button(self):
         if self.pages.currentIndex() == 0:
