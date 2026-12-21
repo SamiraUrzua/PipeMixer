@@ -46,7 +46,14 @@ class Store:
 
     def add_item(self, section, node_name, display_name, icon, is_virtual):
         item_id = str(uuid.uuid4())
-        item = {"node_name": node_name, "display_name": display_name, "icon": icon, "volume": None, "muted": None}
+        item = {
+            "node_name": node_name,
+            "display_name": display_name,
+            "device_name": None if is_virtual else display_name,
+            "icon": icon,
+            "volume": None,
+            "muted": None,
+        }
         if section == "outputs":
             item.update(is_virtual=is_virtual, sources_open=True)
         self.data[section][item_id] = item
@@ -64,8 +71,8 @@ class Store:
         self.items[item_id]["display_name"] = display_name
         self.save_later()
 
-    def set_node_name(self, item_id, node_name):
-        self.items[item_id]["node_name"] = node_name
+    def set_node_name(self, item_id, node_name, device_name):
+        self.items[item_id].update(node_name=node_name, device_name=device_name)
         self.save_later()
 
     def set_sources_open(self, item_id, sources_open):

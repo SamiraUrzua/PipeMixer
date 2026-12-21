@@ -1,31 +1,27 @@
+import configparser
 import json
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
+from PySide6.QtCore import QObject, QSocketNotifier, QStandardPaths, QTimer, Signal
 from PySide6.QtGui import QIcon
 
-from libpipewire_wrapper import LibPipewireWrapper
+from libpipewire_wrapper import SOURCE_MEDIA_CLASSES, LibPipewireWrapper
 from store import Store
 
 VIRTUAL_MIC_CONFIGURATION_DIRECTORY = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
 VIRTUAL_MIC_PREFIX = "pipemixertest"
-VIRTUAL_MIC_MEDIA_CLASS = "Audio/Source/Virtual"
 RECONCILE_DELAY_MILLISECONDS = 100
 REFRESH_DELAY_MILLISECONDS = 20
-MEDIA_CLASS_GROUPS = {
-    "Microphones": ("Audio/Source", "Audio/Source/Virtual"),
-    "Apps": ("Stream/Output/Audio",),
-    "Speakers and headphones": ("Audio/Sink",),
-}
+RESTORE_WINDOW_SECONDS = 2
 FALLBACK_ICONS_BY_MEDIA_CLASS = {
     "Audio/Source": "audio-input-microphone",
     "Audio/Source/Virtual": "audio-input-microphone",
     "Stream/Output/Audio": "application-x-executable",
-    "Audio/Sink": "audio-speakers",
+    "Audio/Sink": "audio-headphones",
 }
-ICON_ALIASES = {"chrome": "google-chrome"}
 
 
 class PipewireManager(QObject):
@@ -38,7 +34,8 @@ class PipewireManager(QObject):
         self.ports = {}
         self.links = {}
         self.volumes = {}
-        self.nodes_awaiting_restore = set()
+        self.restore_deadlines = {}
+        self.initial_sync_done = False
 
         self.reconcile_timer = QTimer(self)
         self.reconcile_timer.setSingleShot(True)
@@ -55,9 +52,8 @@ class PipewireManager(QObject):
             on_node_removed=self.handle_node_removed,
             on_node_props=self.handle_node_props,
             on_port_added=self.handle_port_added,
-            on_port_removed=self.handle_port_removed,
             on_link_added=self.handle_link_added,
-            on_link_removed=self.handle_link_removed,
+            on_object_removed=self.handle_object_removed,
         )
         self.socket_notifier = QSocketNotifier(self.wrapper.get_fd(), QSocketNotifier.Type.Read, self)
         self.socket_notifier.activated.connect(lambda *_: self.wrapper.iterate())
@@ -88,22 +84,55 @@ class PipewireManager(QObject):
                 available.append((node_id, properties))
         return available
 
+    def node_label(self, properties):
+        label_key = "application.name" if properties["media.class"].startswith("Stream/") else "node.description"
+        return properties.get(label_key) or properties["node.name"]
+
     def add_item(self, node_id, section):
         properties = self.nodes[node_id]
         media_class = properties["media.class"]
-        if media_class.startswith("Stream/"):
-            display_name = properties.get("application.name") or properties["node.name"]
-        else:
-            display_name = properties.get("node.description") or properties["node.name"]
+        binary = properties.get("application.process.binary", "")
+        application_name = properties.get("application.name", "")
+        application_identifiers = {binary.lower(), application_name.lower()} - {""}
+
+        desktop_entry_icon = None
+        desktop_file_paths = [
+            desktop_file_path
+            for applications_directory in QStandardPaths.standardLocations(
+                QStandardPaths.StandardLocation.ApplicationsLocation
+            )
+            for desktop_file_path in sorted(Path(applications_directory).glob("*.desktop"))
+        ]
+        for desktop_file_path in desktop_file_paths:
+            desktop_file_parser = configparser.RawConfigParser(strict=False)
+            desktop_file_parser.optionxform = str
+            try:
+                desktop_file_parser.read(desktop_file_path, encoding="utf-8")
+            except (configparser.Error, UnicodeDecodeError):
+                continue
+
+            if not desktop_file_parser.has_section("Desktop Entry"):
+                continue
+
+            desktop_entry = desktop_file_parser["Desktop Entry"]
+            executable_name = Path((desktop_entry.get("Exec", "").split() or [""])[0]).name
+            desktop_entry_identifiers = {
+                desktop_file_path.stem.lower(),
+                desktop_entry.get("Name", "").lower(),
+                desktop_entry.get("StartupWMClass", "").lower(),
+                executable_name.lower(),
+            } - {""}
+            if application_identifiers & desktop_entry_identifiers:
+                desktop_entry_icon = desktop_entry.get("Icon")
+                break
 
         icon = FALLBACK_ICONS_BY_MEDIA_CLASS[media_class]
-        binary = properties.get("application.process.binary", "")
-        for candidate in (properties.get("application.icon-name"), ICON_ALIASES.get(binary, binary)):
+        for candidate in (properties.get("application.icon-name"), desktop_entry_icon, binary):
             if candidate and QIcon.hasThemeIcon(candidate):
                 icon = candidate
                 break
 
-        self.save_new_item(section, properties["node.name"], display_name, icon, False)
+        self.save_new_item(section, properties["node.name"], self.node_label(properties), icon, False)
 
     def add_virtual_mic(self, display_name):
         node_name = f"{VIRTUAL_MIC_PREFIX}_{uuid.uuid4().hex[:8]}"
@@ -114,7 +143,7 @@ class PipewireManager(QObject):
             "outputs",
             node_name,
             display_name,
-            FALLBACK_ICONS_BY_MEDIA_CLASS[VIRTUAL_MIC_MEDIA_CLASS],
+            FALLBACK_ICONS_BY_MEDIA_CLASS["Audio/Source/Virtual"],
             True,
         )
 
@@ -129,7 +158,7 @@ class PipewireManager(QObject):
             "      factory.name     = support.null-audio-sink\n"
             f"      node.name        = {node_name}\n"
             f"      node.description = {json.dumps(display_name)}\n"
-            f"      media.class      = {VIRTUAL_MIC_MEDIA_CLASS}\n"
+            "      media.class      = Audio/Source/Virtual\n"
             "      object.linger    = true\n"
             "    }\n"
             "  }\n"
@@ -158,6 +187,10 @@ class PipewireManager(QObject):
 
     def rename_item(self, item_id, display_name):
         item = self.store.items[item_id]
+        display_name = display_name or item.get("device_name")
+        if display_name is None:
+            return
+
         if item.get("is_virtual") and item["display_name"] != display_name:
             for node_id in self.nodes_for_item(item_id):
                 self.wrapper.destroy_object(node_id)
@@ -171,7 +204,7 @@ class PipewireManager(QObject):
             if connection["enabled"] and item_id in (connection["source_id"], connection["output_id"]):
                 self.remove_links(connection["source_id"], connection["output_id"])
 
-        self.store.set_node_name(item_id, self.nodes[node_id]["node.name"])
+        self.store.set_node_name(item_id, self.nodes[node_id]["node.name"], self.node_label(self.nodes[node_id]))
         self.reconcile_timer.start()
         self.refresh_ui()
 
@@ -195,29 +228,36 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def set_volume(self, item_id, volume):
+        self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
         for node_id in self.nodes_for_item(item_id):
             subprocess.run(["wpctl", "set-volume", str(node_id), str(volume)], check=True)
+        self.refresh_ui()
 
     def set_mute(self, item_id, muted):
+        self.store.set_volume_state(item_id, self.store.items[item_id]["volume"], muted)
         for node_id in self.nodes_for_item(item_id):
             subprocess.run(["wpctl", "set-mute", str(node_id), "1" if muted else "0"], check=True)
+        self.refresh_ui()
 
     def port_pairs(self, source_id, output_id):
         pairs = []
         for source_node_id in self.nodes_for_item(source_id):
             for output_node_id in self.nodes_for_item(output_id):
-                source_ports, output_ports = [
-                    sorted(
-                        (
-                            (int(properties.get("port.id", 0)), port_id, properties.get("audio.channel"))
-                            for port_id, properties in self.ports.items()
-                            if int(properties["node.id"]) == node_id
-                            and properties["port.direction"] == direction
-                            and properties.get("port.monitor") != "true"
-                        )
-                    )
-                    for node_id, direction in ((source_node_id, "out"), (output_node_id, "in"))
-                ]
+                source_ports = []
+                output_ports = []
+                for port_id, properties in self.ports.items():
+                    if properties.get("port.monitor") == "true":
+                        continue
+
+                    node_id = int(properties["node.id"])
+                    port = (int(properties.get("port.id", 0)), port_id, properties.get("audio.channel"))
+                    if node_id == source_node_id and properties["port.direction"] == "out":
+                        source_ports.append(port)
+                    elif node_id == output_node_id and properties["port.direction"] == "in":
+                        output_ports.append(port)
+
+                source_ports.sort()
+                output_ports.sort()
                 node_pairs = [
                     (source_port_id, output_port_id)
                     for _, source_port_id, source_channel in source_ports
@@ -230,6 +270,8 @@ class PipewireManager(QObject):
         return pairs
 
     def reconcile(self):
+        # The first reconcile runs once the startup burst of existing nodes is over
+        self.initial_sync_done = True
         linked_pairs = set(self.links.values())
         for connection in self.store.connections:
             if not connection["enabled"]:
@@ -248,15 +290,18 @@ class PipewireManager(QObject):
 
     def handle_node_added(self, node_id, properties):
         self.nodes[node_id] = properties
-        if any(node_id in self.nodes_for_item(item_id) for item_id in self.store.items):
-            self.nodes_awaiting_restore.add(node_id)
+        if self.initial_sync_done and any(
+            item["node_name"] == properties.get("node.name") for item in self.store.items.values()
+        ):
+            # The app may set its own volume right after connecting, so keep enforcing for a moment
+            self.restore_deadlines[node_id] = time.monotonic() + RESTORE_WINDOW_SECONDS
         self.reconcile_timer.start()
         self.refresh_ui()
 
     def handle_node_removed(self, node_id):
         self.nodes.pop(node_id, None)
         self.volumes.pop(node_id, None)
-        self.nodes_awaiting_restore.discard(node_id)
+        self.restore_deadlines.pop(node_id, None)
         self.refresh_ui()
 
     def handle_node_props(self, node_id, volume, muted, channel_volumes):
@@ -271,20 +316,19 @@ class PipewireManager(QObject):
         if muted is not None:
             node_volume["muted"] = muted
 
-        restoring = node_id in self.nodes_awaiting_restore
-        self.nodes_awaiting_restore.discard(node_id)
+        restoring = time.monotonic() < self.restore_deadlines.get(node_id, 0)
 
         for item_id, item in self.store.items.items():
-            if node_id not in self.nodes_for_item(item_id):
+            if item["node_name"] != self.nodes[node_id].get("node.name"):
                 continue
 
             saved_volume, saved_muted = item["volume"], item["muted"]
             if restoring and saved_volume is not None:
-                subprocess.run(["wpctl", "set-volume", str(node_id), str(saved_volume)], check=True)
-                if saved_muted is not None:
-                    subprocess.run(["wpctl", "set-mute", str(node_id), "1" if saved_muted else "0"], check=True)
-            else:
-                self.store.set_volume_state(item_id, node_volume["volume"], node_volume["muted"])
+                live_volume = node_volume["volume"]
+                if live_volume != saved_volume:
+                    self.set_volume(item_id, saved_volume)
+                if saved_muted is not None and node_volume["muted"] != saved_muted:
+                    self.set_mute(item_id, saved_muted)
 
         self.refresh_ui()
 
@@ -292,17 +336,15 @@ class PipewireManager(QObject):
         self.ports[port_id] = properties
         self.reconcile_timer.start()
 
-    def handle_port_removed(self, port_id):
-        self.ports.pop(port_id, None)
-
     def handle_link_added(self, link_id, properties):
         self.links[link_id] = (int(properties["link.output.port"]), int(properties["link.input.port"]))
         self.refresh_ui()
 
-    def handle_link_removed(self, link_id):
-        self.links.pop(link_id, None)
-        self.reconcile_timer.start()
-        self.refresh_ui()
+    def handle_object_removed(self, object_id):
+        self.ports.pop(object_id, None)
+        if self.links.pop(object_id, None) is not None:
+            self.reconcile_timer.start()
+            self.refresh_ui()
 
     def close(self):
         self.socket_notifier.setEnabled(False)

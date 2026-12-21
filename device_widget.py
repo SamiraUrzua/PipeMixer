@@ -2,7 +2,8 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSlider, QStyle, QToolButton, QVBoxLayout, QWidget
 
-from input_dialog import InputDialog
+from device_dialog import DeviceDialog
+from pipewire_manager import SOURCE_MEDIA_CLASSES
 
 MAXIMUM_VOLUME_PERCENT = 150
 
@@ -90,24 +91,22 @@ class DeviceWidget(QFrame):
             return
 
         offline = not self.pipewire_manager.nodes_for_item(self.item_id)
-        volume, muted = self.pipewire_manager.item_volume(self.item_id)
+        volume, muted = item["volume"], bool(item["muted"])
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
 
         self.icon_label.setPixmap(QIcon.fromTheme(item["icon"]).pixmap(icon_size, icon_size))
         self.name_label.setText(f"{item['display_name']} (offline)" if offline else item["display_name"])
 
-        self.volume_slider.setEnabled(not offline)
-        self.mute_button.setEnabled(not offline)
         if not self.volume_slider.isSliderDown():
             self.volume_slider.blockSignals(True)
             self.volume_slider.setValue(round((volume or 0) * 100))
             self.volume_slider.blockSignals(False)
         self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
-        self.mute_button.setChecked(bool(muted))
+        self.mute_button.setChecked(muted)
 
-        if self.property("offline") != offline or self.property("muted") != bool(muted):
+        if self.property("offline") != offline or self.property("muted") != muted:
             self.setProperty("offline", offline)
-            self.setProperty("muted", bool(muted))
+            self.setProperty("muted", muted)
             for widget in (self, *self.findChildren(QWidget)):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
@@ -201,8 +200,8 @@ class DeviceWidget(QFrame):
             return True
 
         if watched is self.name_edit and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
-            self.name_edit.setText(self.store.items[self.item_id]["display_name"])
-            self.finish_rename()
+            self.name_edit.hide()
+            self.name_label.show()
             return True
 
         return super().eventFilter(watched, event)
@@ -214,8 +213,8 @@ class DeviceWidget(QFrame):
         display_name = self.name_edit.text().strip()
         self.name_edit.hide()
         self.name_label.show()
-        if display_name:
-            self.pipewire_manager.rename_item(self.item_id, display_name)
+        # An empty name makes the manager fall back to the device's own name
+        self.pipewire_manager.rename_item(self.item_id, display_name)
 
     def contextMenuEvent(self, event):
         if self.store.items[self.item_id].get("is_virtual"):
@@ -226,12 +225,8 @@ class DeviceWidget(QFrame):
         if menu.exec(event.globalPos()) is not reassociate_action:
             return
 
-        dialog = InputDialog(
-            self.pipewire_manager,
-            self,
-            title="Re-associate",
-            group_labels=("Speakers and headphones",) if self.is_output else ("Microphones", "Apps"),
-        )
+        media_classes = ("Audio/Sink",) if self.is_output else SOURCE_MEDIA_CLASSES
+        dialog = DeviceDialog(self.pipewire_manager, media_classes, self, title="Re-associate")
         if dialog.exec() and dialog.selected_node_id() is not None:
             self.pipewire_manager.reassociate_item(self.item_id, dialog.selected_node_id())
 

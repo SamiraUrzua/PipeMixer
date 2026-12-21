@@ -1,8 +1,8 @@
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from device_widget import DeviceWidget
-from input_dialog import InputDialog
-from output_dialog import OutputDialog
+from device_dialog import DeviceDialog
+from pipewire_manager import SOURCE_MEDIA_CLASSES
 
 
 class MainWindow(QMainWindow):
@@ -75,12 +75,12 @@ class MainWindow(QMainWindow):
                 self.device_widgets[item_id] = device_widget
 
     def add_source(self):
-        dialog = InputDialog(self.pipewire_manager, self)
+        dialog = DeviceDialog(self.pipewire_manager, SOURCE_MEDIA_CLASSES, self)
         if dialog.exec() and dialog.selected_node_id() is not None:
             self.pipewire_manager.add_item(dialog.selected_node_id(), "sources")
 
     def add_output(self):
-        dialog = OutputDialog(self.pipewire_manager, self)
+        dialog = DeviceDialog(self.pipewire_manager, ("Audio/Sink",), self, title="Add output", offers_virtual_mic=True)
         if not dialog.exec():
             return
 

@@ -4,24 +4,15 @@ import re
 import struct
 from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_char_p, c_int, c_size_t, c_uint32, c_uint64, c_void_p
 
-MINIMUM_LIBRARY_VERSION = (0, 3, 50)
-
 NODE_INTERFACE_TYPE = b"PipeWire:Interface:Node"
 PORT_INTERFACE_TYPE = b"PipeWire:Interface:Port"
 LINK_INTERFACE_TYPE = b"PipeWire:Interface:Link"
-OBSERVED_INTERFACE_TYPES = (NODE_INTERFACE_TYPE, PORT_INTERFACE_TYPE, LINK_INTERFACE_TYPE)
+
+SOURCE_MEDIA_CLASSES = ("Audio/Source", "Audio/Source/Virtual", "Stream/Output/Audio")
 
 NODE_INTERFACE_VERSION = 3
 LINK_INTERFACE_VERSION = 3
 REGISTRY_INTERFACE_VERSION = 3
-
-SUPPORTED_MEDIA_CLASSES = {
-    "Audio/Sink",
-    "Audio/Source",
-    "Audio/Source/Virtual",
-    "Stream/Output/Audio",
-    "Stream/Input/Audio",
-}
 
 NODE_CHANGE_MASK_PROPS = 1 << 3
 PARAM_ID_PROPS = 2
@@ -166,19 +157,16 @@ class LibPipewireWrapper:
         on_node_removed,
         on_node_props,
         on_port_added,
-        on_port_removed,
         on_link_added,
-        on_link_removed,
+        on_object_removed,
     ):
         self.on_node_added = on_node_added
         self.on_node_removed = on_node_removed
         self.on_node_props = on_node_props
         self.on_port_added = on_port_added
-        self.on_port_removed = on_port_removed
         self.on_link_added = on_link_added
-        self.on_link_removed = on_link_removed
+        self.on_object_removed = on_object_removed
         self.bound_nodes = {}
-        self.object_kinds = {}
 
         self.library = ctypes.CDLL("libpipewire-0.3.so.0")
         self.library.pw_get_library_version.restype = c_char_p
@@ -196,7 +184,7 @@ class LibPipewireWrapper:
 
         version_text = self.library.pw_get_library_version().decode()
         library_version = tuple(int(number) for number in re.findall(r"\d+", version_text)[:3])
-        if library_version < MINIMUM_LIBRARY_VERSION:
+        if library_version < (0, 3, 50):
             raise RuntimeError(f"PipeWire {version_text} is too old, minimum is 0.3.50")
 
         self.library.pw_init(None, None)
@@ -289,22 +277,20 @@ class LibPipewireWrapper:
         self.registry_methods.destroy(self.registry_object, object_id)
 
     def handle_global_added(self, data, object_id, permissions, interface_type, interface_version, properties_pointer):
-        if interface_type not in OBSERVED_INTERFACE_TYPES or not properties_pointer:
+        if interface_type not in (NODE_INTERFACE_TYPE, PORT_INTERFACE_TYPE, LINK_INTERFACE_TYPE) or not properties_pointer:
             return
 
         properties = read_spa_dict(properties_pointer)
 
         if interface_type == PORT_INTERFACE_TYPE:
-            self.object_kinds[object_id] = "port"
             self.on_port_added(object_id, properties)
             return
 
         if interface_type == LINK_INTERFACE_TYPE:
-            self.object_kinds[object_id] = "link"
             self.on_link_added(object_id, properties)
             return
 
-        if properties.get("media.class") not in SUPPORTED_MEDIA_CLASSES:
+        if properties.get("media.class") not in ("Audio/Sink", *SOURCE_MEDIA_CLASSES):
             return
 
         proxy = self.registry_methods.bind(
@@ -320,16 +306,9 @@ class LibPipewireWrapper:
         self.bound_nodes[object_id] = {"proxy": proxy, "hook": hook, "announced": False}
 
     def handle_global_removed(self, data, object_id):
-        object_kind = self.object_kinds.pop(object_id, None)
-        if object_kind == "port":
-            self.on_port_removed(object_id)
-            return
-        if object_kind == "link":
-            self.on_link_removed(object_id)
-            return
-
         bound_node = self.bound_nodes.pop(object_id, None)
         if bound_node is None:
+            self.on_object_removed(object_id)
             return
 
         self.library.pw_proxy_destroy(bound_node["proxy"])
@@ -359,7 +338,7 @@ class LibPipewireWrapper:
 
         offset = 16
         while offset < len(pod_bytes):
-            property_key, property_flags, value_size, value_type = struct.unpack_from("=IIII", pod_bytes, offset)
+            property_key, _, value_size, _ = struct.unpack_from("=IIII", pod_bytes, offset)
             value_offset = offset + 16
 
             if property_key == PROP_VOLUME:
