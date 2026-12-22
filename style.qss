@@ -1,0 +1,129 @@
+/* PipeMixer dark theme
+   window #0f1116 | card #181b23 | raised #222633 | border #2c3140
+   text #e8eaf0 | muted text #9aa2b5 | accent #8b93ff
+   live #3ecf8e | alert #ff6b6b (muted fill #d13438) */
+
+QWidget { color: #e8eaf0; font-size: 13px; }
+QMainWindow, QDialog, QMessageBox { background: #0f1116; }
+#sourcesContainer, #outputsContainer { background: transparent; }
+
+/* Columns */
+#sourcesTitle, #outputsTitle { font-size: 20px; font-weight: 700; padding-left: 4px; }
+QScrollArea { background: transparent; border: none; }
+
+/* Device cards */
+QFrame#deviceWidget { background: #181b23; border: 1px solid #2c3140; border-radius: 12px; padding: 4px; }
+QFrame#deviceWidget:hover { border-color: #414860; }
+#deviceIcon { background: #222633; border-radius: 8px; padding: 6px; }
+#deviceName { font-size: 15px; font-weight: 600; padding-left: 4px; }
+#volumeLabel { color: #9aa2b5; min-width: 40px; qproperty-alignment: 'AlignRight | AlignVCenter'; }
+
+/* Generic controls */
+QPushButton {
+    background: #222633; border: 1px solid #2c3140; border-radius: 8px;
+    padding: 6px 14px; font-weight: 500;
+}
+QPushButton:hover { background: #2b3040; border-color: #414860; }
+QPushButton:pressed { background: #1d212c; }
+
+QLineEdit {
+    background: #0f1116; border: 1px solid #2c3140; border-radius: 8px; padding: 6px 10px;
+    selection-background-color: #8b93ff; selection-color: #0f1116;
+}
+QLineEdit:focus { border-color: #8b93ff; }
+
+/* Primary actions */
+#sourcesAddButton, #outputsAddButton, QDialogButtonBox QPushButton:default {
+    background: #8b93ff; border-color: #8b93ff; color: #0f1116; font-weight: 600;
+}
+#sourcesAddButton:hover, #outputsAddButton:hover, QDialogButtonBox QPushButton:default:hover {
+    background: #a3aaff; border-color: #a3aaff;
+}
+QDialogButtonBox QPushButton { min-width: 64px; }
+QDialogButtonBox QPushButton:disabled { background: #222633; border-color: #2c3140; color: #5d657a; }
+
+/* Volume slider */
+QSlider { background: transparent; min-height: 22px; }
+QSlider::groove:horizontal { height: 6px; background: #2c3140; border-radius: 3px; }
+QSlider::sub-page:horizontal { background: #8b93ff; border-radius: 3px; }
+QSlider::handle:horizontal {
+    width: 12px; height: 12px; margin: -5px 0;
+    background: #ffffff; border: 2px solid #8b93ff; border-radius: 8px;
+}
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus { background: #c9cdff; }
+
+/* Mute */
+#muteButton { min-width: 48px; }
+#muteButton:checked { background: #d13438; border-color: #d13438; color: #ffffff; }
+#muteButton:checked:hover { background: #e0474b; border-color: #e0474b; }
+
+/* Offline, then muted: the later rule wins on the slider */
+QFrame#deviceWidget[offline="true"] #deviceName { color: #ff6b6b; }
+QFrame#deviceWidget[offline="true"] QSlider::sub-page:horizontal { background: #5d657a; }
+QFrame#deviceWidget[offline="true"] QSlider::handle:horizontal { border-color: #5d657a; }
+QFrame#deviceWidget[muted="true"] QSlider::sub-page:horizontal { background: #d13438; }
+QFrame#deviceWidget[muted="true"] QSlider::handle:horizontal { border-color: #d13438; }
+
+/* Remove and disconnect: a bare, small x */
+#removeButton, #disconnectButton {
+    background: transparent; border: none; border-radius: 4px; padding: 0;
+    color: #9aa2b5; font-size: 12px;
+    min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
+}
+#removeButton:hover, #disconnectButton:hover { background: transparent; color: #ff6b6b; }
+
+/* Sources section */
+#sourcesToggle {
+    background: transparent; border: none; border-radius: 6px;
+    padding: 4px 6px; color: #9aa2b5; font-weight: 600;
+}
+#sourcesToggle:hover { color: #e8eaf0; background: #222633; }
+#sourcesToggle:disabled { color: #5d657a; background: transparent; }
+#connectSourcesButton { background: transparent; color: #a3aaff; }
+#connectSourcesButton:hover { background: #222633; }
+#connectSourcesButton::menu-indicator { image: none; width: 0; }
+
+#connectedSources { background: transparent; }
+#connectedSourceRow { background: #222633; border-radius: 8px; }
+#connectedSourceName { font-weight: 500; }
+#connectedSourceName[offline="true"] { color: #ff6b6b; }
+
+#enableButton { min-width: 26px; padding: 3px 10px; border-radius: 11px; color: #9aa2b5; }
+#enableButton:checked { background: #173a2c; border-color: #3ecf8e; color: #3ecf8e; }
+
+/* Menus */
+QMenuBar { background: #0f1116; padding: 2px 6px; }
+QMenuBar::item { background: transparent; padding: 6px 12px; border-radius: 6px; }
+QMenuBar::item:selected { background: #2b3040; }
+QMenu { background: #181b23; border: 1px solid #2c3140; padding: 6px; }
+QMenu::item { padding: 7px 24px 7px 10px; border-radius: 6px; }
+QMenu::item:selected { background: #2b3040; }
+QMenu::item:disabled { color: #5d657a; }
+QMenu::indicator { width: 10px; height: 10px; margin-left: 6px; border: 1px solid #5d657a; border-radius: 3px; }
+QMenu::indicator:checked { background: #8b93ff; border-color: #8b93ff; }
+
+/* Dialog: tabs and lists */
+#virtualMicTab, #hardwareTab { background: transparent; border: none; border-bottom: 2px solid #2c3140; border-radius: 0; color: #9aa2b5; }
+#virtualMicTab:checked, #hardwareTab:checked { color: #e8eaf0; border-bottom-color: #8b93ff; }
+QListWidget { background: #181b23; border: 1px solid #2c3140; border-radius: 8px; padding: 4px; outline: none; }
+QListWidget::item { padding: 8px 10px; border-radius: 6px; }
+QListWidget::item:hover { background: #222633; }
+QListWidget::item:selected { background: #343a63; color: #ffffff; }
+
+/* Scrollbars */
+QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 0; }
+QScrollBar::handle { background: #2c3140; border-radius: 4px; margin: 1px; min-height: 30px; min-width: 30px; }
+QScrollBar::handle:hover { background: #414860; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+
+/* Compact cards */
+QFrame#deviceWidget { padding: 0; }
+#deviceIcon { padding: 3px; }
+
+/* Larger click targets: Mute and On/Off only */
+#muteButton { min-width: 72px; min-height: 30px; padding: 0 14px; }
+#enableButton { min-width: 64px; min-height: 30px; padding: 0 8px; border-radius: 8px; }
+
+#volumeLabel { padding-right: 6px; }

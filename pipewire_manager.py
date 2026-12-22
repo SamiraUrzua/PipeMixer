@@ -228,14 +228,20 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def set_volume(self, item_id, volume):
-        self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
-        for node_id in self.nodes_for_item(item_id):
+        node_ids = self.nodes_for_item(item_id)
+        if not node_ids:
+            self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
+        for node_id in node_ids:
+            self.restore_deadlines.pop(node_id, None)
             subprocess.run(["wpctl", "set-volume", str(node_id), str(volume)], check=True)
         self.refresh_ui()
 
     def set_mute(self, item_id, muted):
-        self.store.set_volume_state(item_id, self.store.items[item_id]["volume"], muted)
-        for node_id in self.nodes_for_item(item_id):
+        node_ids = self.nodes_for_item(item_id)
+        if not node_ids:
+            self.store.set_volume_state(item_id, self.store.items[item_id]["volume"], muted)
+        for node_id in node_ids:
+            self.restore_deadlines.pop(node_id, None)
             subprocess.run(["wpctl", "set-mute", str(node_id), "1" if muted else "0"], check=True)
         self.refresh_ui()
 
@@ -324,11 +330,12 @@ class PipewireManager(QObject):
 
             saved_volume, saved_muted = item["volume"], item["muted"]
             if restoring and saved_volume is not None:
-                live_volume = node_volume["volume"]
-                if live_volume != saved_volume:
-                    self.set_volume(item_id, saved_volume)
+                if node_volume["volume"] != saved_volume:
+                    subprocess.run(["wpctl", "set-volume", str(node_id), str(saved_volume)], check=True)
                 if saved_muted is not None and node_volume["muted"] != saved_muted:
-                    self.set_mute(item_id, saved_muted)
+                    subprocess.run(["wpctl", "set-mute", str(node_id), "1" if saved_muted else "0"], check=True)
+            else:
+                self.store.set_volume_state(item_id, node_volume["volume"], node_volume["muted"])
 
         self.refresh_ui()
 

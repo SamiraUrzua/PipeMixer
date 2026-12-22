@@ -1,11 +1,26 @@
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtGui import QIcon, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSlider, QStyle, QToolButton, QVBoxLayout, QWidget
 
 from device_dialog import DeviceDialog
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 
 MAXIMUM_VOLUME_PERCENT = 150
+VOLUME_SEND_INTERVAL_MILLISECONDS = 50
+
+
+class ElidedLabel(QLabel):
+    """A device name that ends in an ellipsis when it does not fit."""
+
+    def minimumSizeHint(self):
+        return QSize(48, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        area = self.contentsRect()
+        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
+        painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
 
 
 class DeviceWidget(QFrame):
@@ -19,11 +34,13 @@ class DeviceWidget(QFrame):
         self.shown_sources = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(4)
 
         title_row = QHBoxLayout()
         self.icon_label = QLabel()
         self.icon_label.setObjectName("deviceIcon")
-        self.name_label = QLabel()
+        self.name_label = ElidedLabel()
         self.name_label.setObjectName("deviceName")
         self.name_label.installEventFilter(self)
         self.name_edit = QLineEdit()
@@ -31,8 +48,9 @@ class DeviceWidget(QFrame):
         self.name_edit.installEventFilter(self)
         self.name_edit.editingFinished.connect(self.finish_rename)
         self.name_edit.hide()
-        remove_button = QPushButton("X")
+        remove_button = QPushButton("\u2715")
         remove_button.setObjectName("removeButton")
+        remove_button.setAccessibleName("Remove")
         remove_button.clicked.connect(self.remove)
         title_row.addWidget(self.icon_label)
         title_row.addWidget(self.name_label, 1)
@@ -44,9 +62,13 @@ class DeviceWidget(QFrame):
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setObjectName("volumeSlider")
         self.volume_slider.setRange(0, MAXIMUM_VOLUME_PERCENT)
-        self.volume_slider.valueChanged.connect(
-            lambda percent: self.pipewire_manager.set_volume(self.item_id, percent / 100)
-        )
+        self.volume_slider.valueChanged.connect(self.queue_volume)
+        self.volume_slider.sliderReleased.connect(self.refresh)
+        
+        self.volume_timer = QTimer(self)
+        self.volume_timer.setSingleShot(True)
+        self.volume_timer.setInterval(VOLUME_SEND_INTERVAL_MILLISECONDS)
+        self.volume_timer.timeout.connect(self.send_volume)
         self.volume_label = QLabel()
         self.volume_label.setObjectName("volumeLabel")
         self.mute_button = QPushButton("Mute")
@@ -81,6 +103,8 @@ class DeviceWidget(QFrame):
             self.sources_container = QWidget()
             self.sources_container.setObjectName("connectedSources")
             self.sources_layout = QVBoxLayout(self.sources_container)
+            self.sources_layout.setContentsMargins(0, 0, 0, 0)
+            self.sources_layout.setSpacing(4)
             layout.addWidget(self.sources_container)
 
         self.refresh()
@@ -97,11 +121,12 @@ class DeviceWidget(QFrame):
         self.icon_label.setPixmap(QIcon.fromTheme(item["icon"]).pixmap(icon_size, icon_size))
         self.name_label.setText(f"{item['display_name']} (offline)" if offline else item["display_name"])
 
-        if not self.volume_slider.isSliderDown():
+        # While the user is changing the volume, the slider is ahead of the saved value
+        if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
             self.volume_slider.blockSignals(True)
             self.volume_slider.setValue(round((volume or 0) * 100))
             self.volume_slider.blockSignals(False)
-        self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
+            self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
         self.mute_button.setChecked(muted)
 
         if self.property("offline") != offline or self.property("muted") != muted:
@@ -120,6 +145,7 @@ class DeviceWidget(QFrame):
                 self.store.items[connection["source_id"]]["display_name"],
                 self.store.items[connection["source_id"]]["icon"],
                 connection["enabled"],
+                not self.pipewire_manager.nodes_for_item(connection["source_id"]),
             )
             for connection in self.store.connections
             if connection["output_id"] == self.item_id
@@ -140,14 +166,17 @@ class DeviceWidget(QFrame):
             old_row.hide()
             old_row.deleteLater()
 
-        for source_id, display_name, icon_name, enabled in connected_sources:
+        source_icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_SmallIconSize)
+        for source_id, display_name, icon_name, enabled, source_offline in connected_sources:
             row = QWidget()
             row.setObjectName("connectedSourceRow")
             row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(8, 2, 2, 2)
             source_icon = QLabel()
             source_icon.setObjectName("connectedSourceIcon")
-            source_icon.setPixmap(QIcon.fromTheme(icon_name).pixmap(icon_size, icon_size))
-            source_name = QLabel(display_name)
+            source_icon.setPixmap(QIcon.fromTheme(icon_name).pixmap(source_icon_size, source_icon_size))
+            source_name = ElidedLabel(f"{display_name} (offline)" if source_offline else display_name)
+            source_name.setProperty("offline", source_offline)
             source_name.setObjectName("connectedSourceName")
             enable_button = QPushButton("On" if enabled else "Off")
             enable_button.setObjectName("enableButton")
@@ -158,8 +187,9 @@ class DeviceWidget(QFrame):
                     source_id, self.item_id, checked
                 )
             )
-            disconnect_button = QPushButton("X")
+            disconnect_button = QPushButton("\u2715")
             disconnect_button.setObjectName("disconnectButton")
+            disconnect_button.setAccessibleName("Disconnect")
             disconnect_button.clicked.connect(
                 lambda _, source_id=source_id: self.pipewire_manager.remove_connection(source_id, self.item_id)
             )
@@ -168,6 +198,15 @@ class DeviceWidget(QFrame):
             row_layout.addWidget(enable_button)
             row_layout.addWidget(disconnect_button)
             self.sources_layout.addWidget(row)
+
+    def queue_volume(self, percent):
+        self.volume_label.setText(f"{percent}%")
+        # Not restarted while running, so a long drag keeps sending at a steady rate
+        if not self.volume_timer.isActive():
+            self.volume_timer.start()
+
+    def send_volume(self):
+        self.pipewire_manager.set_volume(self.item_id, self.volume_slider.value() / 100)
 
     def fill_sources_menu(self):
         self.sources_menu.clear()
