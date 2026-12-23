@@ -1,8 +1,11 @@
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon, QPainter
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSlider, QStyle, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QVBoxLayout, QWidget
 
+import filters
 from device_dialog import DeviceDialog
+from filters_dialog import FiltersDialog
+from peak_meter import PeakMeter
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 
 MAXIMUM_VOLUME_PERCENT = 150
@@ -21,6 +24,34 @@ class ElidedLabel(QLabel):
         area = self.contentsRect()
         text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
         painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
+
+
+class VolumeSlider(QSlider):
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            option = QStyleOptionSlider()
+            self.initStyleOption(option)
+            groove = self.style().subControlRect(
+                QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderGroove, self
+            )
+            handle = self.style().subControlRect(
+                QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self
+            )
+            self.setValue(
+                QStyle.sliderValueFromPosition(
+                    self.minimum(),
+                    self.maximum(),
+                    round(event.position().x()) - groove.x() - handle.width() // 2,
+                    groove.width() - handle.width(),
+                )
+            )
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        self.setValue(100)
 
 
 class DeviceWidget(QFrame):
@@ -59,7 +90,7 @@ class DeviceWidget(QFrame):
         layout.addLayout(title_row)
 
         volume_row = QHBoxLayout()
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
+        self.volume_slider = VolumeSlider(Qt.Orientation.Horizontal)
         self.volume_slider.setObjectName("volumeSlider")
         self.volume_slider.setRange(0, MAXIMUM_VOLUME_PERCENT)
         self.volume_slider.valueChanged.connect(self.queue_volume)
@@ -75,10 +106,39 @@ class DeviceWidget(QFrame):
         self.mute_button.setObjectName("muteButton")
         self.mute_button.setCheckable(True)
         self.mute_button.clicked.connect(lambda muted: self.pipewire_manager.set_mute(self.item_id, muted))
+        probe = QPushButton("Filters (88)", self)
+        probe.setObjectName("filtersButton")
+        probe.ensurePolished()
+        button_width = probe.sizeHint().width()
+        probe.hide()
+        probe.deleteLater()
+        self.mute_button.setFixedWidth(button_width)
         volume_row.addWidget(self.volume_slider, 1)
         volume_row.addWidget(self.volume_label)
         volume_row.addWidget(self.mute_button)
+        self.filters_button = None
+        item = self.store.items[item_id]
+        # Microphones only
+        is_app = item["node_name"] and any(
+            p.get("node.name") == item["node_name"] and p["media.class"].startswith("Stream/")
+            for p in pipewire_manager.nodes.values()
+        )
+        if not self.is_output and not is_app and item["icon"] != "application-x-executable":
+            self.filters_button = QPushButton("Filters")
+            self.filters_button.setObjectName("filtersButton")
+            self.filters_button.setFixedWidth(button_width)
+            self.filters_button.clicked.connect(
+                lambda: FiltersDialog(self.pipewire_manager, self.item_id, self.window()).show()
+            )
         layout.addLayout(volume_row)
+
+        self.peak_meter = PeakMeter(pipewire_manager)
+        self.peak_meter.setVisible(pipewire_manager.peaks is not None)
+        meter_row = QHBoxLayout()
+        meter_row.addWidget(self.peak_meter, 1)
+        if self.filters_button is not None:
+            meter_row.addWidget(self.filters_button, 0, Qt.AlignmentFlag.AlignRight)
+        layout.addLayout(meter_row)
 
         if self.is_output:
             sources_header_row = QHBoxLayout()
@@ -114,7 +174,34 @@ class DeviceWidget(QFrame):
         if item is None:
             return
 
-        offline = not self.pipewire_manager.nodes_for_item(self.item_id)
+        node_ids = self.pipewire_manager.nodes_for_item(self.item_id)
+        offline = not node_ids
+        peak_target = None
+        if not item["muted"]:
+            for node_id in node_ids:
+                properties = self.pipewire_manager.nodes[node_id]
+                media_class = properties["media.class"]
+                allows_suspend = media_class != "Audio/Source"
+                if allows_suspend and node_id not in self.pipewire_manager.running_node_ids:
+                    continue
+
+                if media_class.startswith("Stream/"):
+                    peak_target = (node_id, None, int(properties.get("object.serial", node_id)), allows_suspend)
+                elif media_class == "Audio/Sink":
+                    peak_target = (node_id, f"{item['node_name']}.monitor", None, allows_suspend)
+                else:
+                    peak_target = (node_id, item["node_name"], None, allows_suspend)
+                break
+        active = sum(entry["enabled"] for entry in item.get("filters", []))
+        if self.filters_button is not None:
+            self.filters_button.setText(f"Filters ({active})" if active else "Filters")
+            self.filters_button.setProperty("active", bool(active))
+            self.filters_button.style().unpolish(self.filters_button)
+            self.filters_button.style().polish(self.filters_button)
+        if active and peak_target and item.get("apply_to_all") and filters.supported():
+            for node_id in self.pipewire_manager.source_nodes(self.item_id):
+                peak_target = (node_id, filters.filtered_name(self.item_id), None, False)
+        self.peak_meter.set_target(peak_target)
         volume, muted = item["volume"], bool(item["muted"])
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
 

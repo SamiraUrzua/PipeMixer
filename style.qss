@@ -53,7 +53,7 @@ QSlider::handle:horizontal {
 QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus { background: #c9cdff; }
 
 /* Mute */
-#muteButton { min-width: 48px; }
+#muteButton, #filtersButton { min-width: 48px; }
 #muteButton:checked { background: #d13438; border-color: #d13438; color: #ffffff; }
 #muteButton:checked:hover { background: #e0474b; border-color: #e0474b; }
 
@@ -92,8 +92,8 @@ QFrame#deviceWidget[muted="true"] QSlider::handle:horizontal { border-color: #d1
 #enableButton:checked { background: #173a2c; border-color: #3ecf8e; color: #3ecf8e; }
 
 /* Menus */
-QMenuBar { background: #0f1116; padding: 2px 6px; }
-QMenuBar::item { background: transparent; padding: 6px 12px; border-radius: 6px; }
+QMenuBar { background: #0f1116; border-bottom: 1px solid #2c3140; padding: 0; }
+QMenuBar::item { background: transparent; padding: 6px 12px; }
 QMenuBar::item:selected { background: #2b3040; }
 QMenu { background: #181b23; border: 1px solid #2c3140; padding: 6px; }
 QMenu::item { padding: 7px 24px 7px 10px; border-radius: 6px; }
@@ -101,6 +101,8 @@ QMenu::item:selected { background: #2b3040; }
 QMenu::item:disabled { color: #5d657a; }
 QMenu::indicator { width: 10px; height: 10px; margin-left: 6px; border: 1px solid #5d657a; border-radius: 3px; }
 QMenu::indicator:checked { background: #8b93ff; border-color: #8b93ff; }
+QMenu#settingsMenu { padding: 4px 0; }
+QMenu#settingsMenu::item { padding: 6px 24px 6px 12px; border-radius: 0; }
 
 /* Dialog: tabs and lists */
 #virtualMicTab, #hardwareTab { background: transparent; border: none; border-bottom: 2px solid #2c3140; border-radius: 0; color: #9aa2b5; }
@@ -123,7 +125,8 @@ QFrame#deviceWidget { padding: 0; }
 #deviceIcon { padding: 3px; }
 
 /* Larger click targets: Mute and On/Off only */
-#muteButton { min-width: 72px; min-height: 30px; padding: 0 14px; }
+#muteButton, #filtersButton { min-width: 72px; min-height: 30px; padding: 0 14px; }
 #enableButton { min-width: 64px; min-height: 30px; padding: 0 8px; border-radius: 8px; }
 
 #volumeLabel { padding-right: 6px; }
+#filtersButton[active="true"] { background: #3d6fd9; border-color: #3d6fd9; color: #ffffff; }

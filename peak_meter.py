@@ -1,0 +1,131 @@
+import math
+import time
+
+from PySide6.QtCore import QRectF, QTimer
+from PySide6.QtGui import QColor, QPainter
+from PySide6.QtWidgets import QWidget
+
+MINIMUM_DECIBELS = -60
+ZONES = ((MINIMUM_DECIBELS, -18, QColor("#2ecc71")), (-18, -6, QColor("#f1c40f")), (-6, 0, QColor("#e74c3c")))
+FALL_DECIBELS_PER_SECOND = 24
+PEAK_HOLD_SECONDS = 1.5
+CLIP_HOLD_SECONDS = 2
+FRAME_MILLISECONDS = 40
+PAUSE_DELAY_MILLISECONDS = 3000
+
+
+class PeakMeter(QWidget):
+    shared_frame_timer = None
+    active_meters = set()
+
+    def __init__(self, pipewire_manager, parent=None):
+        super().__init__(parent)
+        self.pipewire_manager = pipewire_manager
+        self.setFixedHeight(8)
+        self.setToolTip("Peak level (dBFS)\nGreen: safe\nYellow: loud, above -18\nRed: near clipping, above -6")
+        self.target = None
+        self.stream = None
+        self.paused = False
+        self.drawn_state = None
+        self.reset()
+
+        self.pause_timer = QTimer(self)
+        self.pause_timer.setSingleShot(True)
+        self.pause_timer.setInterval(PAUSE_DELAY_MILLISECONDS)
+        self.pause_timer.timeout.connect(self.pause)
+
+        if PeakMeter.shared_frame_timer is None:
+            PeakMeter.shared_frame_timer = QTimer()
+            PeakMeter.shared_frame_timer.setInterval(FRAME_MILLISECONDS)
+
+    def set_target(self, target):
+        if target != self.target:
+            self.stop()
+            self.target = target
+            self.start()
+
+    def set_paused(self, paused):
+        if not paused:
+            self.pause_timer.stop()
+            if self.paused:
+                self.paused = False
+                self.start()
+        elif not self.paused and not self.pause_timer.isActive():
+            self.pause_timer.start()
+
+    def pause(self):
+        self.paused = True
+        self.stop()
+
+    def start(self):
+        peaks = self.pipewire_manager.peaks
+        if self.paused or self.target is None or peaks is None:
+            return
+        _, device_name, monitor_index, allows_suspend = self.target
+        self.stream = peaks.open_stream(device_name, monitor_index, allows_suspend)
+        if self.stream is None:
+            return
+
+        self.shared_frame_timer.timeout.connect(self.advance)
+        self.active_meters.add(self)
+        if not self.shared_frame_timer.isActive():
+            self.shared_frame_timer.start()
+
+    def stop(self):
+        if self.stream is not None:
+            self.shared_frame_timer.timeout.disconnect(self.advance)
+            self.active_meters.discard(self)
+            if not self.active_meters:
+                self.shared_frame_timer.stop()
+            self.pipewire_manager.peaks.close_stream(self.stream)
+            self.stream = None
+        self.reset()
+        self.update()
+
+    def reset(self):
+        self.level = self.held_peak = MINIMUM_DECIBELS
+        self.held_until = 0
+        self.clipped_until = 0
+
+    def advance(self):
+        now = time.monotonic()
+        peak = self.pipewire_manager.peaks.take_peak(self.stream)
+        if peak >= 1:
+            self.clipped_until = now + CLIP_HOLD_SECONDS
+
+        decibels = 20 * math.log10(peak) if peak > 0 else MINIMUM_DECIBELS
+        fallen_level = self.level - FALL_DECIBELS_PER_SECOND * FRAME_MILLISECONDS / 1000
+        self.level = max(MINIMUM_DECIBELS, min(0, max(decibels, fallen_level)))
+        if self.level >= self.held_peak or now >= self.held_until:
+            self.held_peak = self.level
+            self.held_until = now + PEAK_HOLD_SECONDS
+
+        pixels_per_decibel = self.width() / -MINIMUM_DECIBELS
+        state = (
+            round(self.level * pixels_per_decibel),
+            round(self.held_peak * pixels_per_decibel),
+            now < self.clipped_until,
+        )
+        if state != self.drawn_state:
+            self.drawn_state = state
+            self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        pixels_per_decibel = self.width() / -MINIMUM_DECIBELS
+
+        for start, end, color in ZONES:
+            left = (start - MINIMUM_DECIBELS) * pixels_per_decibel
+            dim_color = QColor(color)
+            dim_color.setAlpha(50)
+            painter.fillRect(QRectF(left, 0, (end - start) * pixels_per_decibel, self.height()), dim_color)
+
+            lit_width = (min(self.level, end) - start) * pixels_per_decibel
+            if lit_width > 0:
+                painter.fillRect(QRectF(left, 0, lit_width, self.height()), color)
+            if start < self.held_peak <= end:
+                held_position = (self.held_peak - MINIMUM_DECIBELS) * pixels_per_decibel
+                painter.fillRect(QRectF(held_position - 2, 0, 2, self.height()), color)
+
+        if time.monotonic() < self.clipped_until:
+            painter.fillRect(QRectF(self.width() - 8, 0, 8, self.height()), QColor("#ff0000"))

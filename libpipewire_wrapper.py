@@ -14,7 +14,9 @@ NODE_INTERFACE_VERSION = 3
 LINK_INTERFACE_VERSION = 3
 REGISTRY_INTERFACE_VERSION = 3
 
+NODE_CHANGE_MASK_STATE = 1 << 2
 NODE_CHANGE_MASK_PROPS = 1 << 3
+NODE_STATE_RUNNING = 3
 PARAM_ID_PROPS = 2
 PROP_VOLUME = 0x10003
 PROP_MUTE = 0x10004
@@ -155,6 +157,7 @@ class LibPipewireWrapper:
         self,
         on_node_added,
         on_node_removed,
+        on_node_state,
         on_node_props,
         on_port_added,
         on_link_added,
@@ -162,6 +165,7 @@ class LibPipewireWrapper:
     ):
         self.on_node_added = on_node_added
         self.on_node_removed = on_node_removed
+        self.on_node_state = on_node_state
         self.on_node_props = on_node_props
         self.on_port_added = on_port_added
         self.on_link_added = on_link_added
@@ -290,7 +294,9 @@ class LibPipewireWrapper:
             self.on_link_added(object_id, properties)
             return
 
-        if properties.get("media.class") not in ("Audio/Sink", *SOURCE_MEDIA_CLASSES):
+        # A filter's input is a stream, but PipeMixer has to see it to link the mic to it
+        is_filter_input = properties.get("node.name", "").startswith(("pipemixer_capture_", "pipemixer_meter_"))
+        if not is_filter_input and properties.get("media.class") not in ("Audio/Sink", *SOURCE_MEDIA_CLASSES):
             return
 
         proxy = self.registry_methods.bind(
@@ -318,12 +324,17 @@ class LibPipewireWrapper:
     def handle_node_info(self, data, info_pointer):
         info = info_pointer.contents
         bound_node = self.bound_nodes.get(info.id)
-        if bound_node is None or bound_node["announced"]:
+        if bound_node is None:
             return
 
-        if info.change_mask & NODE_CHANGE_MASK_PROPS and info.properties:
+        if not bound_node["announced"]:
+            if not (info.change_mask & NODE_CHANGE_MASK_PROPS and info.properties):
+                return
             bound_node["announced"] = True
             self.on_node_added(info.id, read_spa_dict(info.properties))
+
+        if info.change_mask & NODE_CHANGE_MASK_STATE:
+            self.on_node_state(info.id, info.state == NODE_STATE_RUNNING)
 
     def handle_node_param(self, node_id, sequence, param_id, index, next_index, pod_pointer):
         if param_id != PARAM_ID_PROPS or not pod_pointer:
@@ -364,3 +375,171 @@ class LibPipewireWrapper:
         self.library.pw_context_destroy(self.context)
         self.loop_control_methods.leave(self.loop_control_data)
         self.library.pw_loop_destroy(self.loop)
+
+
+PA_CONTEXT_NOAUTOSPAWN = 1
+PA_CONTEXT_READY = 4
+PA_CONTEXT_FAILED = 5
+PA_CONTEXT_TERMINATED = 6
+PA_SAMPLE_FLOAT32LE = 5
+PA_STREAM_DONT_MOVE = 0x0200
+PA_STREAM_PEAK_DETECT = 0x0800
+PA_STREAM_ADJUST_LATENCY = 0x2000
+PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND = 0x8000
+
+PEAKS_PER_SECOND = 25
+PEAK_CHANNELS = 2
+
+
+class PaSampleSpec(Structure):
+    _fields_ = [("format", c_int), ("rate", c_uint32), ("channels", ctypes.c_uint8)]
+
+
+class PaBufferAttr(Structure):
+    _fields_ = [
+        ("maxlength", c_uint32),
+        ("tlength", c_uint32),
+        ("prebuf", c_uint32),
+        ("minreq", c_uint32),
+        ("fragsize", c_uint32),
+    ]
+
+
+PaContextStateCallback = CFUNCTYPE(None, c_void_p, c_void_p)
+
+
+class LibPulseWrapper:
+    def __init__(self):
+        self.library = ctypes.CDLL("libpulse.so.0")
+        for name, result_type, argument_types in (
+            ("pa_threaded_mainloop_new", c_void_p, []),
+            ("pa_threaded_mainloop_get_api", c_void_p, [c_void_p]),
+            ("pa_threaded_mainloop_start", c_int, [c_void_p]),
+            ("pa_threaded_mainloop_stop", None, [c_void_p]),
+            ("pa_threaded_mainloop_free", None, [c_void_p]),
+            ("pa_threaded_mainloop_lock", None, [c_void_p]),
+            ("pa_threaded_mainloop_unlock", None, [c_void_p]),
+            ("pa_threaded_mainloop_wait", None, [c_void_p]),
+            ("pa_threaded_mainloop_signal", None, [c_void_p, c_int]),
+            ("pa_context_new", c_void_p, [c_void_p, c_char_p]),
+            ("pa_context_set_state_callback", None, [c_void_p, PaContextStateCallback, c_void_p]),
+            ("pa_context_connect", c_int, [c_void_p, c_char_p, c_int, c_void_p]),
+            ("pa_context_get_state", c_int, [c_void_p]),
+            ("pa_context_disconnect", None, [c_void_p]),
+            ("pa_context_unref", None, [c_void_p]),
+            ("pa_proplist_new", c_void_p, []),
+            ("pa_proplist_sets", c_int, [c_void_p, c_char_p, c_char_p]),
+            ("pa_proplist_free", None, [c_void_p]),
+            ("pa_stream_new_with_proplist", c_void_p, [c_void_p, c_char_p, POINTER(PaSampleSpec), c_void_p, c_void_p]),
+            ("pa_stream_set_monitor_stream", c_int, [c_void_p, c_uint32]),
+            ("pa_stream_connect_record", c_int, [c_void_p, c_char_p, POINTER(PaBufferAttr), c_int]),
+            ("pa_stream_readable_size", c_size_t, [c_void_p]),
+            ("pa_stream_peek", c_int, [c_void_p, POINTER(c_void_p), POINTER(c_size_t)]),
+            ("pa_stream_drop", c_int, [c_void_p]),
+            ("pa_stream_disconnect", c_int, [c_void_p]),
+            ("pa_stream_unref", None, [c_void_p]),
+        ):
+            function = getattr(self.library, name)
+            function.restype = result_type
+            function.argtypes = argument_types
+
+        self.streams = set()
+        self.mainloop = self.library.pa_threaded_mainloop_new()
+        if not self.mainloop:
+            raise RuntimeError("Could not create the PulseAudio loop")
+        api = self.library.pa_threaded_mainloop_get_api(self.mainloop)
+        self.context = self.library.pa_context_new(api, b"PipeMixer peaks")
+        self.state_callback = PaContextStateCallback(
+            lambda *_: self.library.pa_threaded_mainloop_signal(self.mainloop, 0)
+        )
+        self.library.pa_context_set_state_callback(self.context, self.state_callback, None)
+
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        connected = (
+            self.library.pa_context_connect(self.context, None, PA_CONTEXT_NOAUTOSPAWN, None) >= 0
+            and self.library.pa_threaded_mainloop_start(self.mainloop) >= 0
+        )
+        while connected:
+            state = self.library.pa_context_get_state(self.context)
+            if state == PA_CONTEXT_READY:
+                break
+            if state in (PA_CONTEXT_FAILED, PA_CONTEXT_TERMINATED):
+                connected = False
+            else:
+                self.library.pa_threaded_mainloop_wait(self.mainloop)
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+
+        if not connected:
+            self.close()
+            raise RuntimeError("Could not connect to pipewire-pulse")
+
+    def open_stream(self, device_name, monitor_index, allows_suspend):
+        if not self.mainloop:
+            return None
+
+        sample_spec = PaSampleSpec(PA_SAMPLE_FLOAT32LE, PEAKS_PER_SECOND, PEAK_CHANNELS)
+        unset = 0xFFFFFFFF
+        attributes = PaBufferAttr(unset, unset, unset, unset, 4 * PEAK_CHANNELS)
+        flags = PA_STREAM_DONT_MOVE | PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY
+        if allows_suspend:
+            flags |= PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND
+
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        properties = self.library.pa_proplist_new()
+        if device_name and device_name.startswith("tap:"):
+            self.library.pa_proplist_sets(properties, b"node.name", device_name[4:].encode())
+            self.library.pa_proplist_sets(properties, b"node.autoconnect", b"false")
+            device_name = None
+        stream = self.library.pa_stream_new_with_proplist(
+            self.context, b"Peak meter", byref(sample_spec), None, properties
+        )
+        self.library.pa_proplist_free(properties)
+        if stream:
+            self.streams.add(stream)
+            if monitor_index is not None:
+                self.library.pa_stream_set_monitor_stream(stream, monitor_index)
+            self.library.pa_stream_connect_record(
+                stream, device_name.encode() if device_name else None, byref(attributes), flags
+            )
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+        return stream
+
+    def take_peak(self, stream):
+        if stream not in self.streams:
+            return 0.0
+
+        peak = 0.0
+        data = c_void_p()
+        byte_count = c_size_t()
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        while self.library.pa_stream_readable_size(stream) not in (0, c_size_t(-1).value):
+            if self.library.pa_stream_peek(stream, byref(data), byref(byte_count)) < 0 or not byte_count.value:
+                break
+            if data.value:
+                samples = (ctypes.c_float * (byte_count.value // 4)).from_address(data.value)
+                peak = max(peak, max(map(abs, samples), default=0.0))
+            self.library.pa_stream_drop(stream)
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+        return peak
+
+    def close_stream(self, stream):
+        if stream not in self.streams:
+            return
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        self.library.pa_stream_disconnect(stream)
+        self.library.pa_stream_unref(stream)
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+        self.streams.discard(stream)
+
+    def close(self):
+        if not self.mainloop:
+            return
+        for stream in list(self.streams):
+            self.close_stream(stream)
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        self.library.pa_context_disconnect(self.context)
+        self.library.pa_context_unref(self.context)
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+        self.library.pa_threaded_mainloop_stop(self.mainloop)
+        self.library.pa_threaded_mainloop_free(self.mainloop)
+        self.mainloop = None

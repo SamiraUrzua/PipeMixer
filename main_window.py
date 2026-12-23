@@ -1,13 +1,14 @@
-import os
+import math
 import subprocess
-import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtGui import QGuiApplication, QRegion
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
 from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
 from pipewire_manager import SOURCE_MEDIA_CLASSES
+from x11_window_watcher import X11WindowWatcher
 
 
 class MainWindow(QMainWindow):
@@ -19,10 +20,15 @@ class MainWindow(QMainWindow):
         self.device_widgets = {}
         self.column_layouts = {}
         self.scroll_areas = []
+        self.window_watcher = None
+        if QGuiApplication.platformName() == "xcb":
+            self.window_watcher = X11WindowWatcher(self)
+            self.window_watcher.changed.connect(self.pause_unseen_meters)
 
         self.menuBar().setNativeMenuBar(False)
-        audio_menu = self.menuBar().addMenu("Audio")
-        audio_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
+        settings_menu = self.menuBar().addMenu("Settings")
+        settings_menu.setObjectName("settingsMenu")
+        settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
 
         central_widget = QWidget()
         columns_layout = QHBoxLayout(central_widget)
@@ -57,6 +63,8 @@ class MainWindow(QMainWindow):
             cards_layout.addStretch()
             scroll_area.setWidget(cards_container)
             column_layout.addWidget(scroll_area)
+            scroll_area.verticalScrollBar().valueChanged.connect(self.pause_unseen_meters)
+            scroll_area.verticalScrollBar().rangeChanged.connect(self.pause_unseen_meters)
 
             self.scroll_areas.append(scroll_area)
             self.column_layouts[column_name] = cards_layout
@@ -74,6 +82,7 @@ class MainWindow(QMainWindow):
         for item_id in list(self.device_widgets):
             if item_id not in store.items:
                 removed_widget = self.device_widgets.pop(item_id)
+                removed_widget.peak_meter.set_target(None)
                 removed_widget.hide()
                 removed_widget.deleteLater()
 
@@ -88,11 +97,44 @@ class MainWindow(QMainWindow):
                 cards_layout.insertWidget(cards_layout.count() - 1, device_widget)
                 self.device_widgets[item_id] = device_widget
 
-        # Deferred so that new cards are shown and measured first
         QTimer.singleShot(0, self.equalize_columns)
 
+    def pause_unseen_meters(self):
+        window_handle = self.windowHandle()
+        window_unseen = self.isMinimized() or window_handle is None or not window_handle.isExposed()
+        covering_region = QRegion()
+        if self.window_watcher is not None and not window_unseen:
+            covering_rectangles = self.window_watcher.covering_rectangles(int(self.winId()))
+            if covering_rectangles is None:
+                window_unseen = True
+            else:
+                pixel_ratio = self.devicePixelRatioF()
+                for left, top, right, bottom in covering_rectangles:
+                    covering_region += QRect(
+                        QPoint(math.ceil(left / pixel_ratio), math.ceil(top / pixel_ratio)),
+                        QPoint(math.floor(right / pixel_ratio) - 1, math.floor(bottom / pixel_ratio) - 1),
+                    )
+
+        for device_widget in self.device_widgets.values():
+            peak_meter = device_widget.peak_meter
+            shown_region = peak_meter.visibleRegion().translated(peak_meter.mapTo(self, QPoint(0, 0)))
+            peak_meter.set_paused(window_unseen or shown_region.subtracted(covering_region).isEmpty())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.windowHandle().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Expose and watched is self.windowHandle():
+            self.pause_unseen_meters()
+        return super().eventFilter(watched, event)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.pause_unseen_meters()
+
     def equalize_columns(self):
-        # Both columns get the same minimum: whatever the widest card on either side needs
         width = max(
             area.widget().minimumSizeHint().width()
             + area.verticalScrollBar().sizeHint().width()
@@ -101,6 +143,7 @@ class MainWindow(QMainWindow):
         )
         for area in self.scroll_areas:
             area.setMinimumWidth(width)
+        self.pause_unseen_meters()
 
     def add_source(self):
         dialog = DeviceDialog(self.pipewire_manager, SOURCE_MEDIA_CLASSES, self)
@@ -121,28 +164,25 @@ class MainWindow(QMainWindow):
 
     def restart_pipewire(self):
         answer = QMessageBox.question(
-            self, "Restart PipeWire", "Restart PipeWire? Sound will cut out for a moment and PipeMixer will reopen."
+            self,
+            "Restart PipeWire",
+            "Restart PipeWire?\n\n"
+            "All sound and recording will be interrupted, including calls and streams. "
+            "Some apps may stay silent or lose their microphone until you restart them.\n\n"
+            "PipeMixer will reconnect automatically.",
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
 
+        # The meters are stopped here so that they start again on the new server, even if node IDs repeat
+        for device_widget in self.device_widgets.values():
+            device_widget.peak_meter.set_target(None)
+
         try:
-            subprocess.run(
-                ["systemctl", "--user", "restart", "pipewire", "pipewire-pulse", "wireplumber"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
+            self.pipewire_manager.restart_pipewire()
         except (OSError, subprocess.SubprocessError) as error:
             details = getattr(error, "stderr", None) or str(error)
             QMessageBox.warning(self, "Restart PipeWire", f"Could not restart PipeWire:\n{details}")
-
-        # The old connection does not survive a restart, so start the app again
-        store = self.pipewire_manager.store
-        store.window_size = (self.width(), self.height())
-        store.save()
-        os.execv(sys.executable, [sys.executable, *sys.argv])
 
     def closeEvent(self, event):
         self.pipewire_manager.store.window_size = (self.width(), self.height())
