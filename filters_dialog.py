@@ -1,7 +1,7 @@
 import subprocess
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem,
                                QCheckBox, QMenu, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget, QLabel)
 
 import filters
@@ -85,20 +85,23 @@ class FiltersDialog(QDialog):
         self.update_meter()
 
     def add(self, kind):
-        if kind == "rnnoise" and filters.plugin_path() is None:
+        if kind in filters.PLUGINS and filters.plugin_path(kind) is None:
             box = QMessageBox(QMessageBox.Icon.Question, "Noise suppression",
-                              "Download RNNoise noise suppression from its GitHub page?\n"
-                              "GPL-3.0, installed for your user only.", parent=self)
+                              filters.PLUGINS[kind]["prompt"], parent=self)
             download = box.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
             box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
             box.exec()
             if box.clickedButton() is not download:
                 return
             try:
-                filters.download_plugin()
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                filters.download_plugin(kind)
             except Exception as error:
+                QApplication.restoreOverrideCursor()
                 QMessageBox.warning(self, "Download failed", str(error))
                 return
+            finally:
+                QApplication.restoreOverrideCursor()
         values = {control: default for control, _, _, _, default in filters.FILTERS[kind][1]}
         self.change([*self.chain, {"type": kind, "enabled": True, "values": values}], len(self.chain))
 
@@ -166,16 +169,24 @@ class FiltersDialog(QDialog):
             self.note.setText("Filters apply to every app using this mic." if to_all else
                               "Filters apply only to the outputs this mic is connected to." if connected else
                               "Filters apply only to outputs. This mic isn\u2019t connected to any yet.")
-            active = any(entry["enabled"] for entry in item.get("filters", []))
-            self.meter_label.setText("Filtered level" if active else "Mic level")
-            nodes = self.manager.source_nodes(self.item_id)
+            # A filter hidden from apps can only be metered while it is linked to an output. Without that,
+            # pipewire-pulse sends a reply that drops the connection shared by every meter in the app.
+            links = set(self.manager.links.values())
+            linked = any(
+                pair in links
+                for c in self.manager.store.connections if c["source_id"] == self.item_id and c["enabled"]
+                for pair in self.manager.port_pairs(self.item_id, c["output_id"])
+            )
+            filtered = any(entry["enabled"] for entry in self.chain) and (to_all or linked)
+            self.meter_label.setText("Filtered level" if filtered else "Mic level (before filters)")
+            nodes = self.manager.source_nodes(self.item_id) if filtered else self.manager.nodes_for_item(self.item_id)
             target = None
             if nodes:
-                name = self.manager.nodes[nodes[0]]["node.name"]
-                # "tap:" is a meter stream that PipeMixer links to the hidden filter itself
-                if active and not to_all:
-                    name = f"tap:pipemixer_meter_{self.item_id}"
-                target = (nodes[0], name, None, False)
+                properties = self.manager.nodes[nodes[0]]
+                if properties["media.class"].startswith("Stream/"):
+                    target = (nodes[0], None, int(properties.get("object.serial", nodes[0])), False)
+                else:
+                    target = (nodes[0], properties["node.name"], None, False)
             self.meter.set_target(target)
 
     def close_meter(self):

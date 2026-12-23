@@ -295,7 +295,7 @@ class LibPipewireWrapper:
             return
 
         # A filter's input is a stream, but PipeMixer has to see it to link the mic to it
-        is_filter_input = properties.get("node.name", "").startswith(("pipemixer_capture_", "pipemixer_meter_"))
+        is_filter_input = properties.get("node.name", "").startswith("pipemixer_capture_")
         if not is_filter_input and properties.get("media.class") not in ("Audio/Sink", *SOURCE_MEDIA_CLASSES):
             return
 
@@ -427,10 +427,7 @@ class LibPulseWrapper:
             ("pa_context_get_state", c_int, [c_void_p]),
             ("pa_context_disconnect", None, [c_void_p]),
             ("pa_context_unref", None, [c_void_p]),
-            ("pa_proplist_new", c_void_p, []),
-            ("pa_proplist_sets", c_int, [c_void_p, c_char_p, c_char_p]),
-            ("pa_proplist_free", None, [c_void_p]),
-            ("pa_stream_new_with_proplist", c_void_p, [c_void_p, c_char_p, POINTER(PaSampleSpec), c_void_p, c_void_p]),
+            ("pa_stream_new", c_void_p, [c_void_p, c_char_p, POINTER(PaSampleSpec), c_void_p]),
             ("pa_stream_set_monitor_stream", c_int, [c_void_p, c_uint32]),
             ("pa_stream_connect_record", c_int, [c_void_p, c_char_p, POINTER(PaBufferAttr), c_int]),
             ("pa_stream_readable_size", c_size_t, [c_void_p]),
@@ -485,15 +482,7 @@ class LibPulseWrapper:
             flags |= PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND
 
         self.library.pa_threaded_mainloop_lock(self.mainloop)
-        properties = self.library.pa_proplist_new()
-        if device_name and device_name.startswith("tap:"):
-            self.library.pa_proplist_sets(properties, b"node.name", device_name[4:].encode())
-            self.library.pa_proplist_sets(properties, b"node.autoconnect", b"false")
-            device_name = None
-        stream = self.library.pa_stream_new_with_proplist(
-            self.context, b"Peak meter", byref(sample_spec), None, properties
-        )
-        self.library.pa_proplist_free(properties)
+        stream = self.library.pa_stream_new(self.context, b"Peak meter", byref(sample_spec), None)
         if stream:
             self.streams.add(stream)
             if monitor_index is not None:

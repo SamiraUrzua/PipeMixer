@@ -54,22 +54,26 @@ def gate_available():
                for path in Path("/usr").glob("lib*/**/libspa-filter-graph-plugin-builtin.so"))
 
 
-def plugin_path():
+def plugin_path(kind):
+    filename = PLUGINS[kind]["file"]
     folders = [Path(p) for p in os.environ.get("LADSPA_PATH", "").split(":") if p]
     folders += [Path("/usr/lib/ladspa"), Path("/usr/lib64/ladspa"), Path("/usr/local/lib/ladspa")]
     folders += [*Path("/usr/lib").glob("*/ladspa"), LOCAL]
-    return next((folder / PLUGIN for folder in folders if (folder / PLUGIN).is_file()), None)
+    return next((folder / filename for folder in folders if (folder / filename).is_file()), None)
 
 
-def download_plugin():
+def download_plugin(kind):
+    plugin = PLUGINS[kind]
     if platform.machine() != "x86_64":
-        raise RuntimeError("No download for this CPU. Install noise-suppression-for-voice from your distro.")
-    with urllib.request.urlopen(URL, timeout=30) as response:
-        archive = response.read()
-    if hashlib.sha256(archive).hexdigest() != SHA256:
+        raise RuntimeError("No download for this CPU. Check your distro for a LADSPA package.")
+    with urllib.request.urlopen(plugin["url"], timeout=30) as response:
+        data = response.read()
+    if hashlib.sha256(data).hexdigest() != plugin["sha256"]:
         raise RuntimeError("The download failed verification.")
+    if plugin["member"]:
+        data = zipfile.ZipFile(io.BytesIO(data)).read(plugin["member"])
     LOCAL.mkdir(parents=True, exist_ok=True)
-    (LOCAL / PLUGIN).write_bytes(zipfile.ZipFile(io.BytesIO(archive)).read(f"linux-rnnoise/ladspa/{PLUGIN}"))
+    (LOCAL / plugin["file"]).write_bytes(data)
 
 
 def control_value(control, value):
@@ -81,12 +85,12 @@ def write_config(item_id, mic_name, mic_label, chain, smart):
     for index, entry in enumerate(chain):
         kind, name = entry["type"], f"f{index}"
         controls = {c: control_value(c, entry["values"][c]) for c, *_ in FILTERS[kind][1]}
-        if kind == "rnnoise":
-            path = plugin_path()
+        if kind in PLUGINS:
+            plugin, path = PLUGINS[kind], plugin_path(kind)
             if path is None:
-                raise RuntimeError("The noise suppression plugin is missing.")
-            node = {"type": "ladspa", "plugin": str(path), "label": "noise_suppressor_mono"}
-            ports.append((f"{name}:Input", f"{name}:Output"))
+                raise RuntimeError("A noise suppression plugin is missing.")
+            node = {"type": "ladspa", "plugin": str(path), "label": plugin["label"]}
+            ports.append(tuple(f"{name}:{port}" for port in plugin["ports"]))
         else:
             label = {"gain": "linear", "highpass": "bq_highpass", "noisegate": "noisegate"}[kind]
             node = {"type": "builtin", "label": label}

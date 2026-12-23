@@ -387,18 +387,6 @@ class PipewireManager(QObject):
                 captures = [i for i, p in self.nodes.items() if p.get("node.name") == capture]
                 wanted += self.node_port_pairs(self.nodes_for_item(item_id), captures)
 
-        # Meters for hidden filters: link them to the filter output and to nothing else
-        for item_id in self.store.sources:
-            meters = [i for i, p in self.nodes.items() if p.get("node.name") == f"pipemixer_meter_{item_id}"]
-            if not meters:
-                continue
-            taps = self.node_port_pairs(self.source_nodes(item_id), meters)
-            wanted += taps
-            inputs = {i for i, p in self.ports.items() if int(p["node.id"]) in meters}
-            for link_id, pair in self.links.items():
-                if pair[1] in inputs and pair not in taps:
-                    self.wrapper.destroy_object(link_id)
-
         for pair in wanted:
             if pair not in linked_pairs:
                 self.wrapper.create_link(*pair)
