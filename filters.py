@@ -1,9 +1,23 @@
 import hashlib, io, json, os, platform, re, subprocess, urllib.request, zipfile
 from pathlib import Path
 
-URL = "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip"
-SHA256 = "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa"
-PLUGIN = "librnnoise_ladspa.so"
+# kind: the LADSPA plugins that are downloaded on request. "member" is the path inside a zip.
+PLUGINS = {
+    "rnnoise": {
+        "file": "librnnoise_ladspa.so", "label": "noise_suppressor_mono", "ports": ("Input", "Output"),
+        "url": "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip",
+        "sha256": "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa", "member": "linux-rnnoise/ladspa/librnnoise_ladspa.so",
+        "prompt": "Download RNNoise noise suppression from its GitHub page?\nGPL-3.0, installed for your user only.",
+    },
+    "deepfilter": {
+        "file": "libdeep_filter_ladspa.so", "label": "deep_filter_mono", "ports": ("Audio In", "Audio Out"),
+        "url": "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/"
+               "libdeep_filter_ladspa-0.5.6-x86_64-unknown-linux-gnu.so",
+        "sha256": "2ca3205c2911d389604a826a240e745597d50252b5cab81c8248252b335e2236", "member": None,
+        "prompt": "Download DeepFilterNet noise suppression (53 MB) from its GitHub page?\n"
+                  "MIT or Apache-2.0, installed for your user only. It uses more CPU than RNNoise.",
+    },
+}
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
 CONFIGS = Path.home() / ".config/pipemixer/filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
@@ -11,6 +25,8 @@ UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
 # type: (title, [(control, label, minimum, maximum, default)])
 FILTERS = {
     "rnnoise": ("Noise suppression (RNNoise)", [("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
+    "deepfilter": ("Noise suppression (DeepFilterNet)", [
+        ("Attenuation Limit (dB)", "Max reduction (dB)", 0, 100, 60)]),
     "gain": ("Gain", [("Mult", "Gain (dB)", -30, 30, 0)]),
     "highpass": ("High-pass", [("Freq", "Cutoff (Hz)", 20, 500, 80)]),
     "noisegate": ("Noise gate", [
