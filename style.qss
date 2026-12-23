@@ -13,7 +13,7 @@ QScrollArea { background: transparent; border: none; }
 
 /* Device cards */
 QFrame#deviceWidget { background: #181b23; border: 1px solid #2c3140; border-radius: 12px; padding: 4px; }
-QFrame#deviceWidget:hover { border-color: #414860; }
+QFrame#deviceWidget:hover { border-color: #5c6388; }
 #deviceIcon { background: #222633; border-radius: 8px; padding: 6px; }
 #deviceName { font-size: 15px; font-weight: 600; padding-left: 4px; }
 #volumeLabel { color: #9aa2b5; min-width: 40px; qproperty-alignment: 'AlignRight | AlignVCenter'; }
@@ -84,7 +84,8 @@ QFrame#deviceWidget[muted="true"] QSlider::handle:horizontal { border-color: #d1
 #connectSourcesButton::menu-indicator { image: none; width: 0; }
 
 #connectedSources { background: transparent; }
-#connectedSourceRow { background: #222633; border-radius: 8px; }
+#connectedSourceRow { background: #222633; border: 1px solid transparent; border-radius: 8px; }
+#connectedSourceRow:hover { border-color: #5c6388; }
 #connectedSourceName { font-weight: 500; }
 #connectedSourceName[offline="true"] { color: #ff6b6b; }
 
@@ -130,3 +131,5 @@ QFrame#deviceWidget { padding: 0; }
 
 #volumeLabel { padding-right: 6px; }
 #filtersButton[active="true"] { background: #3d6fd9; border-color: #3d6fd9; color: #ffffff; }
+#defaultButton { padding: 3px 10px; color: #9aa2b5; }
+#defaultButton:checked { background: #8b93ff; border-color: #8b93ff; color: #0f1116; font-weight: 600; }

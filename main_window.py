@@ -5,10 +5,11 @@ from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QRegion
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
-from device_widget import DeviceWidget
+from device_widget import DeviceWidget, ReorderContainer
 from device_dialog import DeviceDialog
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 from x11_window_watcher import X11WindowWatcher
+
 
 
 class MainWindow(QMainWindow):
@@ -57,17 +58,16 @@ class MainWindow(QMainWindow):
             scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             # Ignore the content's preferred width so both columns share the window equally
             scroll_area.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
-            cards_container = QWidget()
+            cards_container = ReorderContainer(scroll_area, self.move_device)
+            cards_container.cards_layout.addStretch()
             cards_container.setObjectName(f"{column_name}Container")
-            cards_layout = QVBoxLayout(cards_container)
-            cards_layout.addStretch()
             scroll_area.setWidget(cards_container)
             column_layout.addWidget(scroll_area)
             scroll_area.verticalScrollBar().valueChanged.connect(self.pause_unseen_meters)
             scroll_area.verticalScrollBar().rangeChanged.connect(self.pause_unseen_meters)
 
             self.scroll_areas.append(scroll_area)
-            self.column_layouts[column_name] = cards_layout
+            self.column_layouts[column_name] = cards_container.cards_layout
             columns_layout.addLayout(column_layout, 1)
 
         if pipewire_manager.store.window_size:
@@ -88,16 +88,24 @@ class MainWindow(QMainWindow):
 
         for column_name, column_items in (("sources", store.sources), ("outputs", store.outputs)):
             cards_layout = self.column_layouts[column_name]
-            for item_id in column_items:
+            for position, item_id in enumerate(column_items):
                 if item_id in self.device_widgets:
-                    self.device_widgets[item_id].refresh()
+                    device_widget = self.device_widgets[item_id]
+                    if cards_layout.indexOf(device_widget) != position:
+                        cards_layout.removeWidget(device_widget)
+                        cards_layout.insertWidget(position, device_widget)
+                    device_widget.refresh()
                     continue
 
                 device_widget = DeviceWidget(self.pipewire_manager, item_id)
-                cards_layout.insertWidget(cards_layout.count() - 1, device_widget)
+                cards_layout.insertWidget(position, device_widget)
                 self.device_widgets[item_id] = device_widget
 
         QTimer.singleShot(0, self.equalize_columns)
+
+    def move_device(self, item_id, position):
+        self.pipewire_manager.store.move_item(item_id, position)
+        self.refresh()
 
     def pause_unseen_meters(self):
         window_handle = self.windowHandle()

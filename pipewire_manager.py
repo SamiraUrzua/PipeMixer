@@ -1,11 +1,12 @@
 import configparser
 import json
+import re
 import subprocess
 import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSocketNotifier, QStandardPaths, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QSocketNotifier, QStandardPaths, QTimer, Signal
 from PySide6.QtGui import QIcon
 
 import filters
@@ -37,6 +38,7 @@ class PipewireManager(QObject):
         self.volumes = {}
         self.running_node_ids = set()
         self.restore_deadlines = {}
+        self.default_node_names = {}
 
         self.reconcile_timer = QTimer(self)
         self.reconcile_timer.setSingleShot(True)
@@ -64,12 +66,46 @@ class PipewireManager(QObject):
         self.socket_notifier = QSocketNotifier(self.wrapper.get_fd(), QSocketNotifier.Type.Read, self)
         self.socket_notifier.activated.connect(lambda *_: self.wrapper.iterate())
 
+        self.metadata_process = QProcess(self)
+        self.metadata_process.setProgram("stdbuf")
+        self.metadata_process.setArguments(["-oL", "pw-metadata", "-m"])
+        retry_timer = QTimer(self.metadata_process)
+        retry_timer.setSingleShot(True)
+        retry_timer.setInterval(1000)
+        retry_timer.timeout.connect(self.metadata_process.start)
+        self.metadata_process.finished.connect(lambda *_: retry_timer.start())
+        self.metadata_process.readyReadStandardOutput.connect(self.read_default_nodes)
+        self.metadata_process.start()
+
         # Without libpulse or pipewire-pulse the app still works, just without meters
         try:
             self.peaks = LibPulseWrapper()
         except (OSError, RuntimeError) as error:
             print(f"Peak meters unavailable: {error}")
             self.peaks = None
+
+    def read_default_nodes(self):
+        while self.metadata_process.canReadLine():
+            line = bytes(self.metadata_process.readLine()).decode()
+            match = re.search(r"key:'(default\.audio\.(?:sink|source))' value:'(.*)' type:", line)
+            if match:
+                self.default_node_names[match[1]] = json.loads(match[2])["name"]
+                self.refresh_ui()
+
+    def set_default(self, item_id):
+        node_ids = self.nodes_for_item(item_id)
+        if node_ids:
+            properties = self.nodes[node_ids[0]]
+            kind = "sink" if properties["media.class"] == "Audio/Sink" else "source"
+            node_name = json.dumps({"name": properties["node.name"]})
+            subprocess.run(["pw-metadata", "0", f"default.configured.audio.{kind}", node_name, "Spa:String:JSON"], check=True, stdout=subprocess.DEVNULL)
+        self.refresh_ui()
+
+    def close_metadata_process(self):
+        self.metadata_process.blockSignals(True)
+        self.metadata_process.kill()
+        self.metadata_process.waitForFinished()
+        self.metadata_process.deleteLater()
 
     def close_peaks(self):
         if self.peaks is not None:
@@ -79,6 +115,7 @@ class PipewireManager(QObject):
         self.socket_notifier.setEnabled(False)
         self.socket_notifier.deleteLater()
         self.reconcile_timer.stop()
+        self.close_metadata_process()
         self.close_peaks()
         self.wrapper.close()
         try:
@@ -90,7 +127,7 @@ class PipewireManager(QObject):
                 timeout=20,
             )
         finally:
-            for cache in (self.nodes, self.ports, self.links, self.volumes, self.restore_deadlines, self.running_node_ids):
+            for cache in (self.nodes, self.ports, self.links, self.volumes, self.restore_deadlines, self.running_node_ids, self.default_node_names):
                 cache.clear()
             self.connect_to_pipewire()
             self.refresh_ui()
@@ -474,5 +511,6 @@ class PipewireManager(QObject):
         self.reconcile_timer.stop()
         self.refresh_timer.stop()
         self.store.save()
+        self.close_metadata_process()
         self.close_peaks()
         self.wrapper.close()

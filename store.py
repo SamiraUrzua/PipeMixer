@@ -60,6 +60,14 @@ class Store:
         self.save_later()
         return item_id
 
+    def move_item(self, item_id, position):
+        section = "sources" if item_id in self.sources else "outputs"
+        ordered_item_ids = list(self.data[section])
+        ordered_item_ids.remove(item_id)
+        ordered_item_ids.insert(position, item_id)
+        self.data[section] = {ordered_id: self.data[section][ordered_id] for ordered_id in ordered_item_ids}
+        self.save_later()
+
     def remove_item(self, item_id):
         del (self.sources if item_id in self.sources else self.outputs)[item_id]
         self.data["connections"] = [
@@ -95,6 +103,15 @@ class Store:
 
         self.save_later()
         return was_enabled
+
+    def move_connection(self, source_id, output_id, position):
+        output_connections = [connection for connection in self.connections if connection["output_id"] == output_id]
+        other_connections = [connection for connection in self.connections if connection["output_id"] != output_id]
+        moved_connection = next(connection for connection in output_connections if connection["source_id"] == source_id)
+        output_connections.remove(moved_connection)
+        output_connections.insert(position, moved_connection)
+        self.data["connections"] = other_connections + output_connections
+        self.save_later()
 
     def remove_connection(self, source_id, output_id):
         self.data["connections"] = [
