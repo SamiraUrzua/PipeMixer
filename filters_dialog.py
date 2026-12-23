@@ -22,6 +22,7 @@ class FiltersDialog(QDialog):
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         add, remove = QPushButton("+ Add"), QPushButton("Remove")
+        add.setProperty("role", "primary")
         menu = QMenu(self)
         for kind, (title, _) in filters.FILTERS.items():
             if kind != "noisegate" or filters.gate_available():

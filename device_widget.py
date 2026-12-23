@@ -1,8 +1,9 @@
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget
 
 import filters
+from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
 from device_dialog import DeviceDialog
 from filters_dialog import FiltersDialog
 from peak_meter import PeakMeter
@@ -10,157 +11,6 @@ from pipewire_manager import SOURCE_MEDIA_CLASSES
 
 MAXIMUM_VOLUME_PERCENT = 150
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
-DRAG_SCROLL_MARGIN = 40
-
-
-class ElidedLabel(QLabel):
-    """A device name that ends in an ellipsis when it does not fit."""
-
-    def minimumSizeHint(self):
-        return QSize(48, super().minimumSizeHint().height())
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setPen(self.palette().color(self.foregroundRole()))
-        area = self.contentsRect()
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, area.width())
-        painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, text)
-
-
-class VolumeSlider(QSlider):
-    def wheelEvent(self, event):
-        event.ignore()
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            option = QStyleOptionSlider()
-            self.initStyleOption(option)
-            groove = self.style().subControlRect(
-                QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderGroove, self
-            )
-            handle = self.style().subControlRect(
-                QStyle.ComplexControl.CC_Slider, option, QStyle.SubControl.SC_SliderHandle, self
-            )
-            self.setValue(
-                QStyle.sliderValueFromPosition(
-                    self.minimum(),
-                    self.maximum(),
-                    round(event.position().x()) - groove.x() - handle.width() // 2,
-                    groove.width() - handle.width(),
-                )
-            )
-        super().mousePressEvent(event)
-
-    def mouseDoubleClickEvent(self, event):
-        self.setValue(100)
-
-
-class DraggableFrame(QFrame):
-    def __init__(self, item_id, parent=None):
-        super().__init__(parent)
-        self.item_id = item_id
-        self.drag_start_position = None
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.drag_start_position = event.position().toPoint()
-            event.accept()
-            return
-
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        if self.drag_start_position is None or not event.buttons() & Qt.MouseButton.LeftButton:
-            return
-
-        dragged_distance = (event.position().toPoint() - self.drag_start_position).manhattanLength()
-        if dragged_distance < QApplication.startDragDistance():
-            return
-
-        hot_spot = self.drag_start_position
-        self.drag_start_position = None
-        self.parentWidget().start_drag(self, hot_spot)
-
-    def mouseReleaseEvent(self, event):
-        self.drag_start_position = None
-        super().mouseReleaseEvent(event)
-
-
-class ReorderContainer(QWidget):
-    def __init__(self, scroll_area, move_card):
-        super().__init__()
-        self.scroll_area = scroll_area
-        self.move_card = move_card
-        self.drop_position = 0
-        self.dragged_card = None
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.cards_layout = QVBoxLayout(self)
-        self.ghost_card = QFrame(self)
-        self.ghost_card.setObjectName("ghostCard")
-        self.ghost_card.setStyleSheet("#ghostCard { border: 2px dashed palette(highlight); border-radius: 8px; }")
-        self.ghost_card.hide()
-
-    def start_drag(self, dragged_card, hot_spot):
-        self.dragged_card = dragged_card
-        self.drag_hot_spot = hot_spot
-        self.drag_preview = QLabel(
-            self.window(), Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowTransparentForInput
-        )
-        self.drag_preview.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.drag_preview.setStyleSheet("background: transparent;")
-        self.drag_preview.setPixmap(dragged_card.grab())
-        self.drag_preview.adjustSize()
-        self.drag_preview.move(dragged_card.mapToGlobal(QPoint(0, 0)))
-        self.drag_preview.show()
-        self.grabMouse(Qt.CursorShape.ClosedHandCursor)
-        self.grabKeyboard()
-
-    def mouseMoveEvent(self, event):
-        if self.dragged_card is None:
-            return
-
-        cursor_position = event.position().toPoint()
-        self.drag_preview.move(event.globalPosition().toPoint() - self.drag_hot_spot)
-
-        if self.scroll_area is not None:
-            self.scroll_area.ensureVisible(cursor_position.x(), cursor_position.y(), 0, DRAG_SCROLL_MARGIN)
-
-        layout_widgets = [self.cards_layout.itemAt(index).widget() for index in range(self.cards_layout.count())]
-        other_cards = [widget for widget in layout_widgets if widget not in (None, self.dragged_card, self.ghost_card)]
-        self.drop_position = sum(card.geometry().center().y() < cursor_position.y() for card in other_cards)
-
-        self.ghost_card.setFixedHeight(self.dragged_card.height())
-        self.dragged_card.hide()
-        self.cards_layout.removeWidget(self.ghost_card)
-        if self.drop_position < len(other_cards):
-            ghost_index = self.cards_layout.indexOf(other_cards[self.drop_position])
-        else:
-            ghost_index = self.cards_layout.indexOf(other_cards[-1]) + 1 if other_cards else 0
-        self.cards_layout.insertWidget(ghost_index, self.ghost_card)
-        self.ghost_card.show()
-
-    def mouseReleaseEvent(self, event):
-        if self.dragged_card is not None and event.button() == Qt.MouseButton.LeftButton:
-            self.finish_drag(cancelled=False)
-
-    def keyPressEvent(self, event):
-        if self.dragged_card is not None and event.key() == Qt.Key.Key_Escape:
-            self.finish_drag(cancelled=True)
-
-    def finish_drag(self, cancelled):
-        self.releaseMouse()
-        self.releaseKeyboard()
-        self.drag_preview.deleteLater()
-        dragged_card = self.dragged_card
-        self.dragged_card = None
-        if self.ghost_card.isHidden():
-            return
-
-        self.ghost_card.hide()
-        self.cards_layout.removeWidget(self.ghost_card)
-        dragged_card.show()
-        if not cancelled:
-            self.move_card(dragged_card.item_id, self.drop_position)
 
 
 class DeviceWidget(DraggableFrame):
@@ -171,10 +21,11 @@ class DeviceWidget(DraggableFrame):
         self.store = pipewire_manager.store
         self.is_output = item_id in self.store.outputs
         self.shown_sources = None
+        item = self.store.items[item_id]
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(4)
+        card_layout = QVBoxLayout(self)
+        card_layout.setContentsMargins(10, 8, 10, 8)
+        card_layout.setSpacing(4)
 
         title_row = QHBoxLayout()
         self.icon_label = QLabel()
@@ -183,78 +34,69 @@ class DeviceWidget(DraggableFrame):
         self.name_label.setObjectName("deviceName")
         self.name_label.installEventFilter(self)
         self.name_edit = QLineEdit()
-        self.name_edit.setObjectName("deviceNameEdit")
         self.name_edit.installEventFilter(self)
         self.name_edit.editingFinished.connect(self.finish_rename)
         self.name_edit.hide()
-        self.default_button = QPushButton()
-        self.default_button.setObjectName("defaultButton")
-        self.default_button.setCheckable(True)
-        self.default_button.clicked.connect(lambda: self.pipewire_manager.set_default(self.item_id))
-        remove_button = QPushButton("\u2715")
-        remove_button.setObjectName("removeButton")
-        remove_button.setAccessibleName("Remove")
-        remove_button.clicked.connect(self.remove)
         title_row.addWidget(self.icon_label)
         title_row.addWidget(self.name_label, 1)
         title_row.addWidget(self.name_edit, 1)
+
+        is_app = item["node_name"] and any(
+            properties.get("node.name") == item["node_name"] and properties["media.class"].startswith("Stream/")
+            for properties in pipewire_manager.nodes.values()
+        )
+        self.filters_button = None
+        if not self.is_output and not is_app and item["icon"] != "application-x-executable":
+            self.filters_button = QPushButton("Filters")
+            self.filters_button.setObjectName("filtersButton")
+            self.filters_button.setProperty("role", "card")
+            self.filters_button.clicked.connect(
+                lambda: FiltersDialog(self.pipewire_manager, self.item_id, self.window()).show()
+            )
+            title_row.addWidget(self.filters_button)
+
+        self.default_button = QPushButton()
+        self.default_button.setObjectName("defaultButton")
+        self.default_button.setProperty("role", "card")
+        self.default_button.setCheckable(True)
+        self.default_button.clicked.connect(lambda: self.pipewire_manager.set_default(self.item_id))
+        remove_button = QPushButton("\u2715")
+        remove_button.setProperty("role", "icon")
+        remove_button.setAccessibleName("Remove")
+        remove_button.clicked.connect(self.remove)
         title_row.addWidget(self.default_button)
         title_row.addWidget(remove_button)
-        layout.addLayout(title_row)
+        card_layout.addLayout(title_row)
 
-        volume_row = QHBoxLayout()
+        level_block = QWidget()
+        level_block.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        level_grid = QGridLayout(level_block)
+        level_grid.setContentsMargins(0, 0, 0, 0)
+        level_grid.setHorizontalSpacing(8)
+        level_grid.setVerticalSpacing(4)
+        self.mute_button = MuteButton()
+        self.mute_button.clicked.connect(lambda muted: self.pipewire_manager.set_mute(self.item_id, muted))
         self.volume_slider = VolumeSlider(Qt.Orientation.Horizontal)
-        self.volume_slider.setObjectName("volumeSlider")
         self.volume_slider.setRange(0, MAXIMUM_VOLUME_PERCENT)
         self.volume_slider.valueChanged.connect(self.queue_volume)
         self.volume_slider.sliderReleased.connect(self.refresh)
-        
+        self.volume_label = QLabel()
+        self.volume_label.setObjectName("volumeLabel")
         self.volume_timer = QTimer(self)
         self.volume_timer.setSingleShot(True)
         self.volume_timer.setInterval(VOLUME_SEND_INTERVAL_MILLISECONDS)
         self.volume_timer.timeout.connect(self.send_volume)
-        self.volume_label = QLabel()
-        self.volume_label.setObjectName("volumeLabel")
-        self.mute_button = QPushButton("Mute")
-        self.mute_button.setObjectName("muteButton")
-        self.mute_button.setCheckable(True)
-        self.mute_button.clicked.connect(lambda muted: self.pipewire_manager.set_mute(self.item_id, muted))
-        probe = QPushButton("Filters (88)", self)
-        probe.setObjectName("filtersButton")
-        probe.ensurePolished()
-        button_width = probe.sizeHint().width()
-        probe.hide()
-        probe.deleteLater()
-        self.mute_button.setFixedWidth(button_width)
-        volume_row.addWidget(self.volume_slider, 1)
-        volume_row.addWidget(self.volume_label)
-        volume_row.addWidget(self.mute_button)
-        self.filters_button = None
-        item = self.store.items[item_id]
-        # Microphones only
-        is_app = item["node_name"] and any(
-            p.get("node.name") == item["node_name"] and p["media.class"].startswith("Stream/")
-            for p in pipewire_manager.nodes.values()
-        )
-        if not self.is_output and not is_app and item["icon"] != "application-x-executable":
-            self.filters_button = QPushButton("Filters")
-            self.filters_button.setObjectName("filtersButton")
-            self.filters_button.setFixedWidth(button_width)
-            self.filters_button.clicked.connect(
-                lambda: FiltersDialog(self.pipewire_manager, self.item_id, self.window()).show()
-            )
-        layout.addLayout(volume_row)
-
         self.peak_meter = PeakMeter(pipewire_manager)
+        level_grid.addWidget(self.volume_slider, 0, 0)
+        level_grid.addWidget(self.peak_meter, 1, 0)
+        level_grid.setRowMinimumHeight(2, 4)
+        level_grid.addWidget(self.volume_label, 0, 1, 3, 1)
+        level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
         self.peak_meter.setVisible(pipewire_manager.peaks is not None)
-        meter_row = QHBoxLayout()
-        meter_row.addWidget(self.peak_meter, 1)
-        if self.filters_button is not None:
-            meter_row.addWidget(self.filters_button, 0, Qt.AlignmentFlag.AlignRight)
-        layout.addLayout(meter_row)
+        card_layout.addWidget(level_block)
 
         if self.is_output:
-            sources_header_row = QHBoxLayout()
+            sources_row = QHBoxLayout()
             self.sources_toggle = QToolButton()
             self.sources_toggle.setObjectName("sourcesToggle")
             self.sources_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
@@ -263,22 +105,23 @@ class DeviceWidget(DraggableFrame):
                     self.item_id, not self.store.items[self.item_id]["sources_open"]
                 )
             )
-            connect_button = QPushButton("Connect sources")
+            connect_button = QPushButton("+ Connect")
             connect_button.setObjectName("connectSourcesButton")
+            connect_button.setProperty("role", "card")
             self.sources_menu = QMenu(self)
             self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
             connect_button.setMenu(self.sources_menu)
-            sources_header_row.addWidget(self.sources_toggle)
-            sources_header_row.addStretch()
-            sources_header_row.addWidget(connect_button)
-            layout.addLayout(sources_header_row)
+            sources_row.addWidget(self.sources_toggle)
+            sources_row.addStretch()
+            sources_row.addWidget(connect_button)
+            card_layout.addLayout(sources_row)
 
             self.sources_container = ReorderContainer(None, self.move_source)
             self.sources_container.setObjectName("connectedSources")
             self.sources_layout = self.sources_container.cards_layout
             self.sources_layout.setContentsMargins(0, 0, 0, 0)
             self.sources_layout.setSpacing(4)
-            layout.addWidget(self.sources_container)
+            card_layout.addWidget(self.sources_container)
 
         self.refresh()
 
@@ -300,14 +143,13 @@ class DeviceWidget(DraggableFrame):
         if not item["muted"]:
             for node_id in node_ids:
                 properties = self.pipewire_manager.nodes[node_id]
-                media_class = properties["media.class"]
-                allows_suspend = media_class != "Audio/Source"
+                allows_suspend = properties["media.class"] != "Audio/Source"
                 if allows_suspend and node_id not in self.pipewire_manager.running_node_ids:
                     continue
 
-                if media_class.startswith("Stream/"):
+                if properties["media.class"].startswith("Stream/"):
                     peak_target = (node_id, None, int(properties.get("object.serial", node_id)), allows_suspend)
-                elif media_class == "Audio/Sink":
+                elif properties["media.class"] == "Audio/Sink":
                     peak_target = (node_id, f"{item['node_name']}.monitor", None, allows_suspend)
                 else:
                     peak_target = (node_id, item["node_name"], None, allows_suspend)
@@ -328,13 +170,13 @@ class DeviceWidget(DraggableFrame):
         self.icon_label.setPixmap(QIcon.fromTheme(item["icon"]).pixmap(icon_size, icon_size))
         self.name_label.setText(f"{item['display_name']} (offline)" if offline else item["display_name"])
 
-        # While the user is changing the volume, the slider is ahead of the saved value
         if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
             self.volume_slider.blockSignals(True)
             self.volume_slider.setValue(round((volume or 0) * 100))
             self.volume_slider.blockSignals(False)
             self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
         self.mute_button.setChecked(muted)
+        self.peak_meter.set_muted(muted)
 
         jack = ("speaker" if media_class == "Audio/Sink" else "microphone") if is_default else ""
         if self.property("offline") != offline or self.property("muted") != muted or self.property("jack") != jack:
@@ -380,7 +222,7 @@ class DeviceWidget(DraggableFrame):
             row = DraggableFrame(source_id)
             row.setObjectName("connectedSourceRow")
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(8, 2, 2, 2)
+            row_layout.setContentsMargins(8, 2, 0, 2)
             source_icon = QLabel()
             source_icon.setObjectName("connectedSourceIcon")
             source_icon.setPixmap(QIcon.fromTheme(icon_name).pixmap(source_icon_size, source_icon_size))
@@ -389,6 +231,7 @@ class DeviceWidget(DraggableFrame):
             source_name.setObjectName("connectedSourceName")
             enable_button = QPushButton("On" if enabled else "Off")
             enable_button.setObjectName("enableButton")
+            enable_button.setProperty("role", "card")
             enable_button.setCheckable(True)
             enable_button.setChecked(enabled)
             enable_button.clicked.connect(
@@ -397,7 +240,7 @@ class DeviceWidget(DraggableFrame):
                 )
             )
             disconnect_button = QPushButton("\u2715")
-            disconnect_button.setObjectName("disconnectButton")
+            disconnect_button.setProperty("role", "icon")
             disconnect_button.setAccessibleName("Disconnect")
             disconnect_button.clicked.connect(
                 lambda _, source_id=source_id: self.pipewire_manager.remove_connection(source_id, self.item_id)
@@ -429,7 +272,6 @@ class DeviceWidget(DraggableFrame):
 
     def queue_volume(self, percent):
         self.volume_label.setText(f"{percent}%")
-        # Not restarted while running, so a long drag keeps sending at a steady rate
         if not self.volume_timer.isActive():
             self.volume_timer.start()
 
@@ -480,7 +322,6 @@ class DeviceWidget(DraggableFrame):
         display_name = self.name_edit.text().strip()
         self.name_edit.hide()
         self.name_label.show()
-        # An empty name makes the manager fall back to the device's own name
         self.pipewire_manager.rename_item(self.item_id, display_name)
 
     def contextMenuEvent(self, event):

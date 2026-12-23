@@ -5,7 +5,8 @@ from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QRegion
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
 
-from device_widget import DeviceWidget, ReorderContainer
+from card_controls import ReorderContainer
+from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 from x11_window_watcher import X11WindowWatcher
@@ -46,6 +47,7 @@ class MainWindow(QMainWindow):
             title_label.setObjectName(f"{column_name}Title")
             add_button = QPushButton(button_text)
             add_button.setObjectName(f"{column_name}AddButton")
+            add_button.setProperty("role", "primary")
             add_button.clicked.connect(add_handler)
             header_row.addWidget(title_label)
             header_row.addStretch()
@@ -59,6 +61,7 @@ class MainWindow(QMainWindow):
             # Ignore the content's preferred width so both columns share the window equally
             scroll_area.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
             cards_container = ReorderContainer(scroll_area, self.move_device)
+            cards_container.cards_layout.setSpacing(10)
             cards_container.cards_layout.addStretch()
             cards_container.setObjectName(f"{column_name}Container")
             scroll_area.setWidget(cards_container)

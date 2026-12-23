@@ -2,7 +2,7 @@ import math
 import time
 
 from PySide6.QtCore import QRectF, QTimer
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 MINIMUM_DECIBELS = -60
@@ -26,6 +26,7 @@ class PeakMeter(QWidget):
         self.target = None
         self.stream = None
         self.paused = False
+        self.muted = False
         self.drawn_state = None
         self.reset()
 
@@ -43,6 +44,11 @@ class PeakMeter(QWidget):
             self.stop()
             self.target = target
             self.start()
+
+    def set_muted(self, muted):
+        if muted != self.muted:
+            self.muted = muted
+            self.update()
 
     def set_paused(self, paused):
         if not paused:
@@ -129,3 +135,9 @@ class PeakMeter(QWidget):
 
         if time.monotonic() < self.clipped_until:
             painter.fillRect(QRectF(self.width() - 8, 0, 8, self.height()), QColor("#ff0000"))
+
+        if self.muted:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor(209, 52, 56, 102), 5))
+            for stripe_left in range(-self.height(), self.width() + self.height(), 16):
+                painter.drawLine(stripe_left, self.height(), stripe_left + self.height(), 0)
