@@ -44,10 +44,11 @@ class Store:
         self.data["window_size"] = list(size)
         self.save_later()
 
-    def add_item(self, section, node_name, display_name, icon, is_virtual):
+    def add_item(self, section, node_name, display_name, icon, is_virtual, port_name=None):
         item_id = str(uuid.uuid4())
         item = {
             "node_name": node_name,
+            "port_name": port_name,
             "display_name": display_name,
             "device_name": None if is_virtual else display_name,
             "icon": icon,
@@ -79,8 +80,8 @@ class Store:
         self.items[item_id]["display_name"] = display_name
         self.save_later()
 
-    def set_node_name(self, item_id, node_name, device_name):
-        self.items[item_id].update(node_name=node_name, device_name=device_name)
+    def set_node_name(self, item_id, node_name, device_name, port_name=None):
+        self.items[item_id].update(node_name=node_name, device_name=device_name, port_name=port_name)
         self.save_later()
 
     def set_sources_open(self, item_id, sources_open):

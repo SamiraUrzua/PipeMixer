@@ -40,9 +40,9 @@ class DeviceDialog(QDialog):
 
         self.device_list = QListWidget()
         self.device_list.setObjectName("hardwareList" if offers_virtual_mic else "sourceList")
-        for node_id, properties in pipewire_manager.available_nodes(media_classes):
-            list_item = QListWidgetItem(pipewire_manager.node_label(properties))
-            list_item.setData(Qt.ItemDataRole.UserRole, node_id)
+        for node_id, port_name, properties in pipewire_manager.available_nodes(media_classes):
+            list_item = QListWidgetItem(pipewire_manager.node_label(properties, port_name))
+            list_item.setData(Qt.ItemDataRole.UserRole, (node_id, port_name))
             self.device_list.addItem(list_item)
         self.device_list.setMinimumWidth(
             self.device_list.sizeHintForColumn(0)
@@ -85,7 +85,12 @@ class DeviceDialog(QDialog):
             return None
 
         for list_item in self.device_list.selectedItems():
-            node_id = list_item.data(Qt.ItemDataRole.UserRole)
+            node_id, _ = list_item.data(Qt.ItemDataRole.UserRole)
             if node_id in self.pipewire_manager.nodes:
                 return node_id
+        return None
+
+    def selected_port_name(self):
+        for list_item in self.device_list.selectedItems():
+            return list_item.data(Qt.ItemDataRole.UserRole)[1]
         return None

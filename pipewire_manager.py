@@ -6,7 +6,7 @@ import time
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QSocketNotifier, QStandardPaths, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QSocketNotifier, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 
 import filters
@@ -18,6 +18,7 @@ VIRTUAL_MIC_PREFIX = "pipemixertest"
 RECONCILE_DELAY_MILLISECONDS = 100
 REFRESH_DELAY_MILLISECONDS = 20
 RESTORE_WINDOW_SECONDS = 2
+INACTIVE_PORT_INITIAL_VOLUME = 0.4
 FALLBACK_ICONS_BY_MEDIA_CLASS = {
     "Audio/Source": "audio-input-microphone",
     "Audio/Source/Virtual": "audio-input-microphone",
@@ -28,6 +29,7 @@ FALLBACK_ICONS_BY_MEDIA_CLASS = {
 
 class PipewireManager(QObject):
     changed = Signal()
+    sinks_changed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -39,6 +41,8 @@ class PipewireManager(QObject):
         self.running_node_ids = set()
         self.restore_deadlines = {}
         self.default_node_names = {}
+        self.sink_ports = {}
+        self.sinks_changed.connect(self.update_sink_ports, Qt.ConnectionType.QueuedConnection)
 
         self.reconcile_timer = QTimer(self)
         self.reconcile_timer.setSingleShot(True)
@@ -79,10 +83,69 @@ class PipewireManager(QObject):
 
         # Without libpulse or pipewire-pulse the app still works, just without meters
         try:
-            self.peaks = LibPulseWrapper()
+            self.peaks = LibPulseWrapper(self.sinks_changed.emit)
         except (OSError, RuntimeError) as error:
-            print(f"Peak meters unavailable: {error}")
+            print(f"Peak meters and port switching unavailable: {error}")
             self.peaks = None
+        self.update_sink_ports()
+
+    def is_port_active(self, item_id):
+        item = self.store.items[item_id]
+        port_name = item.get("port_name")
+        return port_name is None or self.sink_ports.get(item["node_name"], {}).get("active_port") == port_name
+
+    def is_port_available(self, item_id):
+        item = self.store.items[item_id]
+        return item.get("port_name") not in self.sink_ports.get(item["node_name"], {}).get("unavailable_ports", set())
+
+    def update_sink_ports(self):
+        sinks = self.peaks.sinks() if self.peaks is not None else None
+        if sinks is None or sinks == self.sink_ports:
+            return
+
+        previous_sinks = self.sink_ports
+        self.sink_ports = sinks
+
+        for item_id, item in self.store.outputs.items():
+            sink = sinks.get(item["node_name"])
+            if item.get("port_name") is None and sink and len(sink["ports"]) > 1 and sink["active_port"]:
+                port_label = f"({sink['ports'][sink['active_port']]}) {item['device_name']}"
+                if item["display_name"] == item["device_name"]:
+                    self.store.rename_item(item_id, port_label)
+                self.store.set_node_name(item_id, item["node_name"], port_label, sink["active_port"])
+
+        switched_sink_names = {
+            sink_name
+            for sink_name, sink in sinks.items()
+            if (sink_name in previous_sinks or self.initial_sync_done)
+            and previous_sinks.get(sink_name, {}).get("active_port") != sink["active_port"]
+        }
+        active_pairs = set()
+        stale_pairs = set()
+        for connection in self.store.connections:
+            if not connection["enabled"]:
+                continue
+            pairs = self.port_pairs(connection["source_id"], connection["output_id"])
+            if self.is_port_active(connection["output_id"]):
+                active_pairs.update(pairs)
+            elif self.store.items[connection["output_id"]]["node_name"] in switched_sink_names:
+                stale_pairs.update(pairs)
+        for link_id, pair in self.links.items():
+            if pair in stale_pairs - active_pairs:
+                self.wrapper.destroy_object(link_id)
+
+        for item_id, item in self.store.outputs.items():
+            if item["node_name"] not in switched_sink_names or not item.get("port_name") or not self.is_port_active(item_id):
+                continue
+            for node_id in self.nodes_for_item(item_id):
+                self.restore_deadlines[node_id] = time.monotonic() + RESTORE_WINDOW_SECONDS
+                if item["volume"] is not None:
+                    subprocess.run(["wpctl", "set-volume", str(node_id), str(item["volume"])], check=True)
+                if item["muted"] is not None:
+                    subprocess.run(["wpctl", "set-mute", str(node_id), "1" if item["muted"] else "0"], check=True)
+
+        self.reconcile_timer.start()
+        self.refresh_ui()
 
     def read_default_nodes(self):
         while self.metadata_process.canReadLine():
@@ -94,7 +157,11 @@ class PipewireManager(QObject):
 
     def set_default(self, item_id):
         node_ids = self.nodes_for_item(item_id)
-        if node_ids:
+        if node_ids and self.is_port_available(item_id):
+            port_name = self.store.items[item_id].get("port_name")
+            if port_name and self.peaks is not None:
+                self.peaks.set_sink_port(self.store.items[item_id]["node_name"], port_name)
+                self.update_sink_ports()
             properties = self.nodes[node_ids[0]]
             kind = "sink" if properties["media.class"] == "Audio/Sink" else "source"
             node_name = json.dumps({"name": properties["node.name"]})
@@ -127,7 +194,7 @@ class PipewireManager(QObject):
                 timeout=20,
             )
         finally:
-            for cache in (self.nodes, self.ports, self.links, self.volumes, self.restore_deadlines, self.running_node_ids, self.default_node_names):
+            for cache in (self.nodes, self.ports, self.links, self.volumes, self.restore_deadlines, self.running_node_ids, self.default_node_names, self.sink_ports):
                 cache.clear()
             self.connect_to_pipewire()
             self.refresh_ui()
@@ -195,23 +262,30 @@ class PipewireManager(QObject):
         return None, None
 
     def available_nodes(self, media_classes):
-        matched_node_ids = {node_id for item_id in self.store.items for node_id in self.nodes_for_item(item_id)}
+        used_devices = {(item["node_name"], item.get("port_name")) for item in self.store.items.values()}
         listed_node_names = set()
         available = []
         for node_id, properties in self.nodes.items():
-            if properties.get("node.name", "").startswith("pipemixer_") and not properties["node.name"].startswith(VIRTUAL_MIC_PREFIX + "_") or node_id in matched_node_ids or properties["media.class"] not in media_classes:
+            if properties.get("node.name", "").startswith("pipemixer_") and not properties["node.name"].startswith(VIRTUAL_MIC_PREFIX + "_") or properties["media.class"] not in media_classes:
                 continue
 
             if properties["node.name"] not in listed_node_names:
                 listed_node_names.add(properties["node.name"])
-                available.append((node_id, properties))
+                sink = self.sink_ports.get(properties["node.name"], {})
+                ports = sink.get("ports", {})
+                for port_name in ports if len(ports) > 1 else [None]:
+                    if (properties["node.name"], port_name) not in used_devices and port_name not in sink.get("unavailable_ports", set()):
+                        available.append((node_id, port_name, properties))
         return available
 
-    def node_label(self, properties):
+    def node_label(self, properties, port_name=None):
         label_key = "application.name" if properties["media.class"].startswith("Stream/") else "node.description"
-        return properties.get(label_key) or properties["node.name"]
+        label = properties.get(label_key) or properties["node.name"]
+        if port_name is None:
+            return label
+        return f"({self.sink_ports[properties['node.name']]['ports'][port_name]}) {label}"
 
-    def add_item(self, node_id, section):
+    def add_item(self, node_id, section, port_name=None):
         properties = self.nodes[node_id]
         media_class = properties["media.class"]
         binary = properties.get("application.process.binary", "")
@@ -255,7 +329,10 @@ class PipewireManager(QObject):
                 icon = candidate
                 break
 
-        self.save_new_item(section, properties["node.name"], self.node_label(properties), icon, False)
+        if port_name is not None:
+            icon = "audio-headphones" if "headphone" in port_name else "audio-speakers"
+
+        self.save_new_item(section, properties["node.name"], self.node_label(properties, port_name), icon, False, port_name)
 
     def add_virtual_mic(self, display_name):
         node_name = f"{VIRTUAL_MIC_PREFIX}_{uuid.uuid4().hex[:8]}"
@@ -289,9 +366,9 @@ class PipewireManager(QObject):
         )
         self.wrapper.create_virtual_mic_node(node_name, display_name)
 
-    def save_new_item(self, section, node_name, display_name, icon, is_virtual):
-        item_id = self.store.add_item(section, node_name, display_name, icon, is_virtual)
-        volume, muted = self.item_volume(item_id)
+    def save_new_item(self, section, node_name, display_name, icon, is_virtual, port_name=None):
+        item_id = self.store.add_item(section, node_name, display_name, icon, is_virtual, port_name)
+        volume, muted = self.item_volume(item_id) if self.is_port_active(item_id) else (INACTIVE_PORT_INITIAL_VOLUME, False)
         self.store.set_volume_state(item_id, volume, muted)
         self.refresh_ui()
         return item_id
@@ -325,12 +402,14 @@ class PipewireManager(QObject):
         self.store.rename_item(item_id, display_name)
         self.refresh_ui()
 
-    def reassociate_item(self, item_id, node_id):
+    def reassociate_item(self, item_id, node_id, port_name=None):
         for connection in self.store.connections:
             if connection["enabled"] and item_id in (connection["source_id"], connection["output_id"]):
                 self.remove_links(connection["source_id"], connection["output_id"])
 
-        self.store.set_node_name(item_id, self.nodes[node_id]["node.name"], self.node_label(self.nodes[node_id]))
+        self.store.set_node_name(
+            item_id, self.nodes[node_id]["node.name"], self.node_label(self.nodes[node_id], port_name), port_name
+        )
         if self.store.items[item_id].get("filters"):
             self.apply_filters(item_id)
         self.reconcile_timer.start()
@@ -356,7 +435,7 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def set_volume(self, item_id, volume):
-        node_ids = self.nodes_for_item(item_id)
+        node_ids = self.nodes_for_item(item_id) if self.is_port_active(item_id) else []
         if not node_ids:
             self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
         for node_id in node_ids:
@@ -365,7 +444,7 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def set_mute(self, item_id, muted):
-        node_ids = self.nodes_for_item(item_id)
+        node_ids = self.nodes_for_item(item_id) if self.is_port_active(item_id) else []
         if not node_ids:
             self.store.set_volume_state(item_id, self.store.items[item_id]["volume"], muted)
         for node_id in node_ids:
@@ -412,7 +491,7 @@ class PipewireManager(QObject):
         linked_pairs = set(self.links.values())
         wanted = []
         for connection in self.store.connections:
-            if connection["enabled"]:
+            if connection["enabled"] and self.is_port_active(connection["output_id"]):
                 wanted += self.port_pairs(connection["source_id"], connection["output_id"])
 
         # Without "apply to all apps", PipeMixer also feeds each mic into its filter
@@ -430,6 +509,8 @@ class PipewireManager(QObject):
                 linked_pairs.add(pair)
 
     def remove_links(self, source_id, output_id):
+        if not self.is_port_active(output_id):
+            return
         pairs = set(self.port_pairs(source_id, output_id))
         for link_id, pair in self.links.items():
             if pair in pairs:
@@ -474,10 +555,13 @@ class PipewireManager(QObject):
         if muted is not None:
             node_volume["muted"] = muted
 
+        if any(item.get("port_name") and item["node_name"] == self.nodes[node_id].get("node.name") for item in self.store.outputs.values()):
+            self.update_sink_ports()
+
         restoring = time.monotonic() < self.restore_deadlines.get(node_id, 0)
 
         for item_id, item in self.store.items.items():
-            if item["node_name"] != self.nodes[node_id].get("node.name"):
+            if item["node_name"] != self.nodes[node_id].get("node.name") or not self.is_port_active(item_id):
                 continue
 
             saved_volume, saved_muted = item["volume"], item["muted"]

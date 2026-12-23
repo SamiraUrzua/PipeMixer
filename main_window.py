@@ -171,7 +171,7 @@ class MainWindow(QMainWindow):
         if virtual_mic_name:
             self.pipewire_manager.add_virtual_mic(virtual_mic_name)
         elif node_id is not None:
-            self.pipewire_manager.add_item(node_id, "outputs")
+            self.pipewire_manager.add_item(node_id, "outputs", dialog.selected_port_name())
 
     def restart_pipewire(self):
         answer = QMessageBox.question(

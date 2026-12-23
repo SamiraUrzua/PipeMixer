@@ -132,16 +132,19 @@ class DeviceWidget(DraggableFrame):
 
         node_ids = self.pipewire_manager.nodes_for_item(self.item_id)
         offline = not node_ids
+        inactive = not offline and not self.pipewire_manager.is_port_active(self.item_id)
         media_class = self.pipewire_manager.nodes[node_ids[0]]["media.class"] if node_ids else ""
         default_key = "default.audio.sink" if media_class == "Audio/Sink" else "default.audio.source"
-        is_default = self.pipewire_manager.default_node_names.get(default_key) == item["node_name"]
+        unplugged = not offline and not self.pipewire_manager.is_port_available(self.item_id)
+        self.default_button.setEnabled(not unplugged)
+        is_default = not inactive and self.pipewire_manager.default_node_names.get(default_key) == item["node_name"]
         self.default_button.setVisible(media_class.startswith("Audio/"))
         self.default_button.setChecked(is_default)
         self.default_button.setText("\u2713 Default" if is_default else "Set default")
         self.default_button.setToolTip(f"Default {'output' if media_class == 'Audio/Sink' else 'input'} device")
         peak_target = None
         if not item["muted"]:
-            for node_id in node_ids:
+            for node_id in [] if inactive else node_ids:
                 properties = self.pipewire_manager.nodes[node_id]
                 allows_suspend = properties["media.class"] != "Audio/Source"
                 if allows_suspend and node_id not in self.pipewire_manager.running_node_ids:
@@ -168,7 +171,8 @@ class DeviceWidget(DraggableFrame):
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
 
         self.icon_label.setPixmap(QIcon.fromTheme(item["icon"]).pixmap(icon_size, icon_size))
-        self.name_label.setText(f"{item['display_name']} (offline)" if offline else item["display_name"])
+        status = " (offline)" if offline else " (unplugged)" if unplugged else " (inactive)" if inactive else ""
+        self.name_label.setText(f"{item['display_name']}{status}")
 
         if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
             self.volume_slider.blockSignals(True)
@@ -179,9 +183,10 @@ class DeviceWidget(DraggableFrame):
         self.peak_meter.set_muted(muted)
 
         jack = ("speaker" if media_class == "Audio/Sink" else "microphone") if is_default else ""
-        if self.property("offline") != offline or self.property("muted") != muted or self.property("jack") != jack:
+        dimmed = offline or inactive or unplugged
+        if self.property("offline") != dimmed or self.property("muted") != muted or self.property("jack") != jack:
             self.setProperty("jack", jack)
-            self.setProperty("offline", offline)
+            self.setProperty("offline", dimmed)
             self.setProperty("muted", muted)
             for widget in (self, *self.findChildren(QWidget)):
                 widget.style().unpolish(widget)
@@ -336,7 +341,7 @@ class DeviceWidget(DraggableFrame):
         media_classes = ("Audio/Sink",) if self.is_output else SOURCE_MEDIA_CLASSES
         dialog = DeviceDialog(self.pipewire_manager, media_classes, self, title="Re-associate")
         if dialog.exec() and dialog.selected_node_id() is not None:
-            self.pipewire_manager.reassociate_item(self.item_id, dialog.selected_node_id())
+            self.pipewire_manager.reassociate_item(self.item_id, dialog.selected_node_id(), dialog.selected_port_name())
 
     def remove(self):
         item = self.store.items[self.item_id]

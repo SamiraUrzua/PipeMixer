@@ -387,6 +387,11 @@ PA_STREAM_PEAK_DETECT = 0x0800
 PA_STREAM_ADJUST_LATENCY = 0x2000
 PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND = 0x8000
 
+PA_OPERATION_RUNNING = 0
+PA_SUBSCRIPTION_MASK_SINK = 0x0001
+PA_SUBSCRIPTION_MASK_CARD = 0x0200
+PA_PORT_AVAILABLE_NO = 1
+
 PEAKS_PER_SECOND = 25
 PEAK_CHANNELS = 2
 
@@ -405,11 +410,53 @@ class PaBufferAttr(Structure):
     ]
 
 
+class PaChannelMap(Structure):
+    _fields_ = [("channels", ctypes.c_uint8), ("map", c_int * 32)]
+
+
+class PaChannelVolume(Structure):
+    _fields_ = [("channels", ctypes.c_uint8), ("values", c_uint32 * 32)]
+
+
+class PaPortInfo(Structure):
+    _fields_ = [("name", c_char_p), ("description", c_char_p), ("priority", c_uint32), ("available", c_int)]
+
+
+class PaSinkInfo(Structure):
+    _fields_ = [
+        ("name", c_char_p),
+        ("index", c_uint32),
+        ("description", c_char_p),
+        ("sample_spec", PaSampleSpec),
+        ("channel_map", PaChannelMap),
+        ("owner_module", c_uint32),
+        ("volume", PaChannelVolume),
+        ("mute", c_int),
+        ("monitor_source", c_uint32),
+        ("monitor_source_name", c_char_p),
+        ("latency", c_uint64),
+        ("driver", c_char_p),
+        ("flags", c_int),
+        ("proplist", c_void_p),
+        ("configured_latency", c_uint64),
+        ("base_volume", c_uint32),
+        ("state", c_int),
+        ("volume_step_count", c_uint32),
+        ("card", c_uint32),
+        ("port_count", c_uint32),
+        ("ports", POINTER(POINTER(PaPortInfo))),
+        ("active_port", POINTER(PaPortInfo)),
+    ]
+
+
 PaContextStateCallback = CFUNCTYPE(None, c_void_p, c_void_p)
+PaSinkInfoCallback = CFUNCTYPE(None, c_void_p, POINTER(PaSinkInfo), c_int, c_void_p)
+PaSuccessCallback = CFUNCTYPE(None, c_void_p, c_int, c_void_p)
+PaSubscribeCallback = CFUNCTYPE(None, c_void_p, c_int, c_uint32, c_void_p)
 
 
 class LibPulseWrapper:
-    def __init__(self):
+    def __init__(self, on_sinks_changed):
         self.library = ctypes.CDLL("libpulse.so.0")
         for name, result_type, argument_types in (
             ("pa_threaded_mainloop_new", c_void_p, []),
@@ -435,6 +482,12 @@ class LibPulseWrapper:
             ("pa_stream_drop", c_int, [c_void_p]),
             ("pa_stream_disconnect", c_int, [c_void_p]),
             ("pa_stream_unref", None, [c_void_p]),
+            ("pa_context_get_sink_info_list", c_void_p, [c_void_p, PaSinkInfoCallback, c_void_p]),
+            ("pa_context_set_sink_port_by_name", c_void_p, [c_void_p, c_char_p, c_char_p, PaSuccessCallback, c_void_p]),
+            ("pa_context_set_subscribe_callback", None, [c_void_p, PaSubscribeCallback, c_void_p]),
+            ("pa_context_subscribe", c_void_p, [c_void_p, c_int, PaSuccessCallback, c_void_p]),
+            ("pa_operation_get_state", c_int, [c_void_p]),
+            ("pa_operation_unref", None, [c_void_p]),
         ):
             function = getattr(self.library, name)
             function.restype = result_type
@@ -469,6 +522,61 @@ class LibPulseWrapper:
         if not connected:
             self.close()
             raise RuntimeError("Could not connect to pipewire-pulse")
+
+        self.success_callback = PaSuccessCallback(
+            lambda *_: self.library.pa_threaded_mainloop_signal(self.mainloop, 0)
+        )
+        self.subscribe_callback = PaSubscribeCallback(lambda *_: on_sinks_changed())
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        self.library.pa_context_set_subscribe_callback(self.context, self.subscribe_callback, None)
+        self.wait_for_operation(
+            self.library.pa_context_subscribe(self.context, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_CARD, self.success_callback, None)
+        )
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+
+    def wait_for_operation(self, operation):
+        if not operation:
+            return
+        while self.library.pa_operation_get_state(operation) == PA_OPERATION_RUNNING:
+            self.library.pa_threaded_mainloop_wait(self.mainloop)
+        self.library.pa_operation_unref(operation)
+
+    def sinks(self):
+        if not self.mainloop:
+            return None
+
+        sinks = {}
+
+        def collect_sink(context, info_pointer, end_of_list, data):
+            if end_of_list:
+                self.library.pa_threaded_mainloop_signal(self.mainloop, 0)
+                return
+            info = info_pointer.contents
+            ports = [info.ports[index].contents for index in range(info.port_count)]
+            sinks[info.name.decode()] = {
+                "ports": {port.name.decode(): port.description.decode() for port in ports},
+                "unavailable_ports": {port.name.decode() for port in ports if port.available == PA_PORT_AVAILABLE_NO},
+                "active_port": info.active_port.contents.name.decode() if info.active_port else None,
+            }
+
+        sink_callback = PaSinkInfoCallback(collect_sink)
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        connected = self.library.pa_context_get_state(self.context) == PA_CONTEXT_READY
+        if connected:
+            self.wait_for_operation(self.library.pa_context_get_sink_info_list(self.context, sink_callback, None))
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
+        return sinks if connected else None
+
+    def set_sink_port(self, sink_name, port_name):
+        if not self.mainloop:
+            return
+        self.library.pa_threaded_mainloop_lock(self.mainloop)
+        self.wait_for_operation(
+            self.library.pa_context_set_sink_port_by_name(
+                self.context, sink_name.encode(), port_name.encode(), self.success_callback, None
+            )
+        )
+        self.library.pa_threaded_mainloop_unlock(self.mainloop)
 
     def open_stream(self, device_name, monitor_index, allows_suspend):
         if not self.mainloop:
