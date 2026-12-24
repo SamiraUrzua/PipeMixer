@@ -10,6 +10,18 @@ from peak_meter import PeakMeter
 STEPS = 1000
 
 
+def apply_filter_chain(parent, manager, item_id, chain, apply_to_all=None):
+    item = manager.store.items[item_id]
+    if chain and not item.get("filters"):
+        item["filters_open"] = True
+    try:
+        manager.set_filters(item_id, chain, apply_to_all)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        QMessageBox.warning(parent, "Filters", str(getattr(error, "stderr", None) or error))
+        return False
+    return True
+
+
 class FiltersDialog(QDialog):
     def __init__(self, manager, item_id, parent=None):
         super().__init__(parent)
@@ -77,10 +89,7 @@ class FiltersDialog(QDialog):
         self.show_settings(self.list.currentRow())
 
     def change(self, new_chain, row=0, apply_to_all=None):
-        try:
-            self.manager.set_filters(self.item_id, new_chain, apply_to_all)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            QMessageBox.warning(self, "Filters", str(getattr(error, "stderr", None) or error))
+        apply_filter_chain(self, self.manager, self.item_id, new_chain, apply_to_all)
         self.chain = self.manager.store.items[self.item_id]["filters"]
         self.fill(row)
         self.update_meter()
@@ -165,6 +174,9 @@ class FiltersDialog(QDialog):
     def update_meter(self):
         if self.item_id in self.manager.store.items:
             item = self.manager.store.items[self.item_id]
+            if item["filters"] is not self.chain:
+                self.chain = item["filters"]
+                self.fill(max(self.list.currentRow(), 0))
             to_all = item.get("apply_to_all", False) and filters.supported()
             connected = any(c["source_id"] == self.item_id for c in self.manager.store.connections)
             self.note.setText("Filters apply to every app using this mic." if to_all else

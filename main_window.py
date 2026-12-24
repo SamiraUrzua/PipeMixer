@@ -30,6 +30,11 @@ class MainWindow(QMainWindow):
         self.menuBar().setNativeMenuBar(False)
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.setObjectName("settingsMenu")
+        show_peaks_action = settings_menu.addAction("Show peak meters")
+        show_peaks_action.setCheckable(True)
+        show_peaks_action.setChecked(pipewire_manager.store.show_peaks)
+        show_peaks_action.setEnabled(pipewire_manager.peaks is not None)
+        show_peaks_action.toggled.connect(self.set_show_peaks)
         settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
 
         central_widget = QWidget()
@@ -109,6 +114,10 @@ class MainWindow(QMainWindow):
     def move_device(self, item_id, position):
         self.pipewire_manager.store.move_item(item_id, position)
         self.refresh()
+
+    def set_show_peaks(self, show_peaks):
+        self.pipewire_manager.store.show_peaks = show_peaks
+        self.pipewire_manager.refresh_ui()
 
     def pause_unseen_meters(self):
         window_handle = self.windowHandle()

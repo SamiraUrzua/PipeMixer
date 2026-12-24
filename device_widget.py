@@ -5,7 +5,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu
 import filters
 from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
 from device_dialog import DeviceDialog
-from filters_dialog import FiltersDialog
+from filters_dialog import FiltersDialog, apply_filter_chain
 from peak_meter import PeakMeter
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 
@@ -20,7 +20,7 @@ class DeviceWidget(DraggableFrame):
         self.pipewire_manager = pipewire_manager
         self.store = pipewire_manager.store
         self.is_output = item_id in self.store.outputs
-        self.shown_sources = None
+        self.shown_rows = None
         item = self.store.items[item_id]
 
         card_layout = QVBoxLayout(self)
@@ -41,20 +41,6 @@ class DeviceWidget(DraggableFrame):
         title_row.addWidget(self.name_label, 1)
         title_row.addWidget(self.name_edit, 1)
 
-        is_app = item["node_name"] and any(
-            properties.get("node.name") == item["node_name"] and properties["media.class"].startswith("Stream/")
-            for properties in pipewire_manager.nodes.values()
-        )
-        self.filters_button = None
-        if not self.is_output and not is_app and item["icon"] != "application-x-executable":
-            self.filters_button = QPushButton("Filters")
-            self.filters_button.setObjectName("filtersButton")
-            self.filters_button.setProperty("role", "card")
-            self.filters_button.clicked.connect(
-                lambda: FiltersDialog(self.pipewire_manager, self.item_id, self.window()).show()
-            )
-            title_row.addWidget(self.filters_button)
-
         self.default_button = QPushButton()
         self.default_button.setObjectName("defaultButton")
         self.default_button.setProperty("role", "card")
@@ -70,10 +56,10 @@ class DeviceWidget(DraggableFrame):
 
         level_block = QWidget()
         level_block.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        level_grid = QGridLayout(level_block)
-        level_grid.setContentsMargins(0, 0, 0, 0)
-        level_grid.setHorizontalSpacing(8)
-        level_grid.setVerticalSpacing(4)
+        self.level_grid = QGridLayout(level_block)
+        self.level_grid.setContentsMargins(0, 0, 0, 0)
+        self.level_grid.setHorizontalSpacing(8)
+        self.level_grid.setVerticalSpacing(4)
         self.mute_button = MuteButton()
         self.mute_button.clicked.connect(lambda muted: self.pipewire_manager.set_mute(self.item_id, muted))
         self.volume_slider = VolumeSlider(Qt.Orientation.Horizontal)
@@ -87,41 +73,57 @@ class DeviceWidget(DraggableFrame):
         self.volume_timer.setInterval(VOLUME_SEND_INTERVAL_MILLISECONDS)
         self.volume_timer.timeout.connect(self.send_volume)
         self.peak_meter = PeakMeter(pipewire_manager)
-        level_grid.addWidget(self.volume_slider, 0, 0)
-        level_grid.addWidget(self.peak_meter, 1, 0)
-        level_grid.setRowMinimumHeight(2, 4)
-        level_grid.addWidget(self.volume_label, 0, 1, 3, 1)
-        level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
-        self.peak_meter.setVisible(pipewire_manager.peaks is not None)
+        self.slider_row_span = 1
+        self.level_grid.addWidget(self.volume_slider, 0, 0)
+        self.level_grid.addWidget(self.peak_meter, 1, 0)
+        self.level_grid.setRowMinimumHeight(2, 4)
+        self.level_grid.addWidget(self.volume_label, 0, 1, 3, 1)
+        self.level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
         card_layout.addWidget(level_block)
 
-        if self.is_output:
-            sources_row = QHBoxLayout()
-            self.sources_toggle = QToolButton()
-            self.sources_toggle.setObjectName("sourcesToggle")
-            self.sources_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            self.sources_toggle.clicked.connect(
-                lambda: self.pipewire_manager.set_sources_open(
-                    self.item_id, not self.store.items[self.item_id]["sources_open"]
-                )
-            )
-            connect_button = QPushButton("+ Connect")
-            connect_button.setObjectName("connectSourcesButton")
-            connect_button.setProperty("role", "card")
-            self.sources_menu = QMenu(self)
-            self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
-            connect_button.setMenu(self.sources_menu)
-            sources_row.addWidget(self.sources_toggle)
-            sources_row.addStretch()
-            sources_row.addWidget(connect_button)
-            card_layout.addLayout(sources_row)
+        is_app = item["node_name"] and any(
+            properties.get("node.name") == item["node_name"] and properties["media.class"].startswith("Stream/")
+            for properties in pipewire_manager.nodes.values()
+        )
+        has_filters = not self.is_output and not is_app and item["icon"] != "application-x-executable"
+        self.filters_button = None
+        self.section_toggle = None
+        if self.is_output or has_filters:
+            self.section_title = "Sources" if self.is_output else "Filters"
+            self.section_open_key = "sources_open" if self.is_output else "filters_open"
 
-            self.sources_container = ReorderContainer(None, self.move_source)
-            self.sources_container.setObjectName("connectedSources")
-            self.sources_layout = self.sources_container.cards_layout
-            self.sources_layout.setContentsMargins(0, 0, 0, 0)
-            self.sources_layout.setSpacing(4)
-            card_layout.addWidget(self.sources_container)
+            section_row = QHBoxLayout()
+            self.section_toggle = QToolButton()
+            self.section_toggle.setObjectName("sourcesToggle")
+            self.section_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.section_toggle.clicked.connect(self.toggle_section)
+
+            if self.is_output:
+                section_button = QPushButton("+ Connect")
+                section_button.setObjectName("connectSourcesButton")
+                self.sources_menu = QMenu(self)
+                self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
+                section_button.setMenu(self.sources_menu)
+            else:
+                section_button = QPushButton("Filters")
+                section_button.setObjectName("filtersButton")
+                section_button.clicked.connect(
+                    lambda: FiltersDialog(self.pipewire_manager, self.item_id, self.window()).show()
+                )
+                self.filters_button = section_button
+            section_button.setProperty("role", "card")
+
+            section_row.addWidget(self.section_toggle)
+            section_row.addStretch()
+            section_row.addWidget(section_button)
+            card_layout.addLayout(section_row)
+
+            self.rows_container = ReorderContainer(None, self.move_row)
+            self.rows_container.setObjectName("connectedSources")
+            self.rows_layout = self.rows_container.cards_layout
+            self.rows_layout.setContentsMargins(0, 0, 0, 0)
+            self.rows_layout.setSpacing(4)
+            card_layout.addWidget(self.rows_container)
 
         self.refresh()
 
@@ -159,14 +161,20 @@ class DeviceWidget(DraggableFrame):
                 break
         active = sum(entry["enabled"] for entry in item.get("filters", []))
         if self.filters_button is not None:
-            self.filters_button.setText(f"Filters ({active})" if active else "Filters")
             self.filters_button.setProperty("active", bool(active))
             self.filters_button.style().unpolish(self.filters_button)
             self.filters_button.style().polish(self.filters_button)
         if active and peak_target and item.get("apply_to_all") and filters.supported():
             for node_id in self.pipewire_manager.source_nodes(self.item_id):
                 peak_target = (node_id, filters.filtered_name(self.item_id), None, False)
-        self.peak_meter.set_target(peak_target)
+        show_peaks = self.store.show_peaks and self.pipewire_manager.peaks is not None
+        self.peak_meter.setVisible(show_peaks)
+        self.peak_meter.set_target(peak_target if show_peaks else None)
+        slider_row_span = 1 if show_peaks else 3
+        if slider_row_span != self.slider_row_span:
+            self.slider_row_span = slider_row_span
+            self.level_grid.removeWidget(self.volume_slider)
+            self.level_grid.addWidget(self.volume_slider, 0, 0, slider_row_span, 1)
         volume, muted = item["volume"], bool(item["muted"])
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
 
@@ -192,69 +200,82 @@ class DeviceWidget(DraggableFrame):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
 
-        if not self.is_output:
+        if self.section_toggle is None:
             return
 
-        connected_sources = [
-            (
-                connection["source_id"],
-                self.store.items[connection["source_id"]]["display_name"],
-                self.store.items[connection["source_id"]]["icon"],
-                connection["enabled"],
-                not self.pipewire_manager.nodes_for_item(connection["source_id"]),
-            )
-            for connection in self.store.connections
-            if connection["output_id"] == self.item_id
-        ]
+        if self.is_output:
+            rows = [
+                (
+                    connection["source_id"],
+                    self.store.items[connection["source_id"]]["display_name"],
+                    self.store.items[connection["source_id"]]["icon"],
+                    connection["enabled"],
+                    not self.pipewire_manager.nodes_for_item(connection["source_id"]),
+                )
+                for connection in self.store.connections
+                if connection["output_id"] == self.item_id
+            ]
+        else:
+            rows = [
+                (filter_index, filters.FILTERS[entry["type"]][0], None, entry["enabled"], False)
+                for filter_index, entry in enumerate(item.get("filters", []))
+            ]
 
-        expanded = item["sources_open"] and bool(connected_sources)
-        self.sources_toggle.setText(f"Sources ({len(connected_sources)})")
-        self.sources_toggle.setEnabled(bool(connected_sources))
-        self.sources_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
-        self.sources_container.setVisible(expanded)
+        expanded = item.get(self.section_open_key, False) and bool(rows)
+        self.section_toggle.setText(f"{self.section_title} ({len(rows)})")
+        self.section_toggle.setEnabled(bool(rows))
+        self.section_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.rows_container.setVisible(expanded)
 
-        if connected_sources == self.shown_sources:
+        if rows == self.shown_rows:
             return
-        self.shown_sources = connected_sources
+        self.shown_rows = rows
 
-        while self.sources_layout.count():
-            old_row = self.sources_layout.takeAt(0).widget()
+        while self.rows_layout.count():
+            old_row = self.rows_layout.takeAt(0).widget()
             old_row.hide()
             old_row.deleteLater()
 
-        source_icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_SmallIconSize)
-        for source_id, display_name, icon_name, enabled, source_offline in connected_sources:
-            row = DraggableFrame(source_id)
+        row_icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_SmallIconSize)
+        for row_key, display_name, icon_name, enabled, row_offline in rows:
+            row = DraggableFrame(row_key)
             row.setObjectName("connectedSourceRow")
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(8, 2, 0, 2)
-            source_icon = QLabel()
-            source_icon.setObjectName("connectedSourceIcon")
-            source_icon.setPixmap(QIcon.fromTheme(icon_name).pixmap(source_icon_size, source_icon_size))
-            source_name = ElidedLabel(f"{display_name} (offline)" if source_offline else display_name)
-            source_name.setProperty("offline", source_offline)
-            source_name.setObjectName("connectedSourceName")
+            row_layout.setContentsMargins(8, 2, 0 if self.is_output else 8, 2)
+            if icon_name is not None:
+                row_icon = QLabel()
+                row_icon.setObjectName("connectedSourceIcon")
+                row_icon.setPixmap(QIcon.fromTheme(icon_name).pixmap(row_icon_size, row_icon_size))
+                row_layout.addWidget(row_icon)
+            row_name = ElidedLabel(f"{display_name} (offline)" if row_offline else display_name)
+            row_name.setProperty("offline", row_offline)
+            row_name.setObjectName("connectedSourceName")
             enable_button = QPushButton("On" if enabled else "Off")
             enable_button.setObjectName("enableButton")
             enable_button.setProperty("role", "card")
             enable_button.setCheckable(True)
             enable_button.setChecked(enabled)
             enable_button.clicked.connect(
-                lambda checked, source_id=source_id: self.pipewire_manager.set_connection(
-                    source_id, self.item_id, checked
+                lambda checked, row_key=row_key: self.pipewire_manager.set_connection(row_key, self.item_id, checked)
+                if self.is_output
+                else self.change_filters(
+                    [
+                        dict(entry, enabled=checked) if filter_index == row_key else entry
+                        for filter_index, entry in enumerate(self.store.items[self.item_id]["filters"])
+                    ]
                 )
             )
-            disconnect_button = QPushButton("\u2715")
-            disconnect_button.setProperty("role", "icon")
-            disconnect_button.setAccessibleName("Disconnect")
-            disconnect_button.clicked.connect(
-                lambda _, source_id=source_id: self.pipewire_manager.remove_connection(source_id, self.item_id)
-            )
-            row_layout.addWidget(source_icon)
-            row_layout.addWidget(source_name, 1)
+            row_layout.addWidget(row_name, 1)
             row_layout.addWidget(enable_button)
-            row_layout.addWidget(disconnect_button)
-            self.sources_layout.addWidget(row)
+            if self.is_output:
+                disconnect_button = QPushButton("\u2715")
+                disconnect_button.setProperty("role", "icon")
+                disconnect_button.setAccessibleName("Disconnect")
+                disconnect_button.clicked.connect(
+                    lambda _, row_key=row_key: self.pipewire_manager.remove_connection(row_key, self.item_id)
+                )
+                row_layout.addWidget(disconnect_button)
+            self.rows_layout.addWidget(row)
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -271,9 +292,28 @@ class DeviceWidget(DraggableFrame):
             ring_area = QRectF(self.rect()).adjusted(inset + 0.5, inset + 0.5, -inset - 0.5, -inset - 0.5)
             painter.drawRoundedRect(ring_area, 12 - inset, 12 - inset)
 
-    def move_source(self, source_id, position):
-        self.store.move_connection(source_id, self.item_id, position)
+    def toggle_section(self):
+        item = self.store.items[self.item_id]
+        item[self.section_open_key] = not item.get(self.section_open_key, False)
+        self.store.save_later()
         self.refresh()
+
+    def move_row(self, row_key, position):
+        if self.is_output:
+            self.store.move_connection(row_key, self.item_id, position)
+            self.refresh()
+            return
+
+        current_chain = self.store.items[self.item_id]["filters"]
+        reordered_chain = list(current_chain)
+        reordered_chain.insert(position, reordered_chain.pop(row_key))
+        if reordered_chain != current_chain:
+            self.change_filters(reordered_chain)
+
+    def change_filters(self, chain):
+        if not apply_filter_chain(self.window(), self.pipewire_manager, self.item_id, chain):
+            self.shown_rows = None
+            self.refresh()
 
     def queue_volume(self, percent):
         self.volume_label.setText(f"{percent}%")
