@@ -58,14 +58,15 @@ class MainWindow(QMainWindow):
         settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
 
         QApplication.setQuitOnLastWindowClosed(False)
-        fallback_icon = QIcon(str(Path(__file__).with_name("icons") / "speaker.svg"))
-        self.tray_icon = QSystemTrayIcon(QIcon.fromTheme("audio-volume-high", fallback_icon), self)
+        logo_icon = QIcon(str(Path(__file__).with_name("icons") / "logo.svg"))
+        QApplication.setWindowIcon(logo_icon)
+        self.tray_icon = QSystemTrayIcon(logo_icon, self)
         self.tray_icon.setToolTip("PipeMixer")
         self.tray_icon.activated.connect(
             lambda reason: self.show_from_tray() if reason == QSystemTrayIcon.ActivationReason.Trigger else None
         )
         tray_menu = QMenu(self)
-        tray_menu.addAction("Show PipeMixer").triggered.connect(self.show_from_tray)
+        tray_menu.addAction(logo_icon, "Show PipeMixer").triggered.connect(self.show_from_tray)
         tray_menu.addAction("Quit").triggered.connect(self.quit_application)
         self.tray_icon.setContextMenu(tray_menu)
 
