@@ -1,13 +1,17 @@
 import subprocess
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-                               QCheckBox, QMenu, QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget, QLabel)
+from PySide6.QtCore import QSignalBlocker, Qt
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+                               QListWidget, QListWidgetItem, QCheckBox, QMenu, QMessageBox, QPushButton,
+                               QScrollArea, QSlider, QVBoxLayout, QWidget, QLabel)
 
 import filters
+from manage_filters_dialog import ManageFiltersDialog
 from peak_meter import FILTERED, PeakMeter
 
 STEPS = 1000
+FILTER_LIST_WIDTH = 320
+NUMBER_FIELD_WIDTH = 110
 
 
 def apply_filter_chain(parent, manager, item_id, chain, apply_to_all=None):
@@ -50,30 +54,35 @@ class FiltersDialog(QDialog):
         item = manager.store.items[item_id]
         self.chain = item.setdefault("filters", [])
         self.setWindowTitle(f"Filters: {item['display_name']}")
-        self.resize(820, 380)
+        self.resize(1100, 420)
 
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         add, remove = QPushButton("+ Add"), QPushButton("Remove")
         add.setProperty("role", "primary")
-        menu = QMenu(self)
-        unused_gate = "swhgate" if filters.gate_available() else "noisegate"
-        for kind, (title, _) in filters.FILTERS.items():
-            if kind != unused_gate:
-                menu.addAction(title, lambda kind=kind: self.add(kind))
-        add.setMenu(menu)
+        self.add_menu = QMenu(self)
+        self.fill_add_menu()
+        add.setMenu(self.add_menu)
         remove.clicked.connect(self.remove)
         buttons = QHBoxLayout()
         buttons.addWidget(add)
         buttons.addWidget(remove)
-        left = QVBoxLayout()
+        manage = QPushButton("Manage filters\u2026")
+        manage.clicked.connect(self.manage_filters)
+        for button in (add, remove, manage):
+            button.setAutoDefault(False)
+        list_panel = QWidget()
+        list_panel.setFixedWidth(FILTER_LIST_WIDTH)
+        left = QVBoxLayout(list_panel)
+        left.setContentsMargins(0, 0, 0, 0)
         left.addWidget(self.list)
         left.addLayout(buttons)
+        left.addWidget(manage)
 
         self.settings = QVBoxLayout()
         columns = QHBoxLayout()
-        columns.addLayout(left, 2)
-        columns.addLayout(self.settings, 3)
+        columns.addWidget(list_panel)
+        columns.addLayout(self.settings, 1)
         layout = QVBoxLayout(self)
         layout.addLayout(columns)
         self.note = QLabel()
@@ -97,6 +106,19 @@ class FiltersDialog(QDialog):
         self.finished.connect(self.close_meter)
         self.update_meter()
 
+    def fill_add_menu(self):
+        self.add_menu.clear()
+        enabled_kinds = self.manager.store.data["enabled_filters"]
+        for kind, (title, _) in filters.FILTERS.items():
+            installed = kind not in filters.PLUGINS or filters.plugin_path(kind) is not None
+            usable = kind != "noisegate" or filters.gate_available()
+            if kind in enabled_kinds and installed and usable:
+                self.add_menu.addAction(title, lambda kind=kind: self.add(kind))
+
+    def manage_filters(self):
+        ManageFiltersDialog(self.manager, self).exec()
+        self.fill_add_menu()
+
     def fill(self, row=0):
         self.list.blockSignals(True)
         self.list.clear()
@@ -117,24 +139,6 @@ class FiltersDialog(QDialog):
         self.update_meter()
 
     def add(self, kind):
-        if kind in filters.PLUGINS and filters.plugin_path(kind) is None:
-            action = "Install" if filters.PLUGINS[kind]["url"] is None else "Download"
-            box = QMessageBox(QMessageBox.Icon.Question, filters.FILTERS[kind][0],
-                              filters.PLUGINS[kind]["prompt"], parent=self)
-            download = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
-            box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
-            box.exec()
-            if box.clickedButton() is not download:
-                return
-            try:
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-                filters.download_plugin(kind)
-            except Exception as error:
-                QApplication.restoreOverrideCursor()
-                QMessageBox.warning(self, f"{action} failed", str(error))
-                return
-            finally:
-                QApplication.restoreOverrideCursor()
         values = {control: default for control, _, _, _, default in filters.FILTERS[kind][1]}
         self.change([*self.chain, {"type": kind, "enabled": True, "values": values}], len(self.chain))
 
@@ -163,29 +167,55 @@ class FiltersDialog(QDialog):
         panel = QWidget()
         form = QFormLayout(panel)
         for control, label, low, high, default in filters.FILTERS[entry["type"]][1]:
-            slider, number = QSlider(Qt.Orientation.Horizontal), QLabel()
-            # Small values are shown in ms or percent, so one decimal is enough
-            scale = 1000 if control.endswith("(s)") else 100 if control.endswith("Threshold") else 1
-            decimals = 2 if (high - low) * scale <= 2 else 1
-            number.setText(f"{entry['values'][control] * scale:.{decimals}f}")
-            # Room for the widest value, so the slider keeps its width while dragged
-            number.ensurePolished()
-            number.setFixedWidth(number.fontMetrics().horizontalAdvance("-0000.0"))
-            number.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if control.endswith("(s)") and label.endswith("(ms)"):
+                scale = 1000
+            elif control.endswith("Threshold") and label.endswith("(%)"):
+                scale = 100
+            else:
+                scale = 1
+            displayed_span = (high - low) * scale
+            is_integer_control = (entry["type"].startswith("swh_")
+                                  and all(isinstance(bound, int) for bound in (low, high, default)))
+            if is_integer_control:
+                decimals = 0
+            elif displayed_span <= 2:
+                decimals = 3
+            elif displayed_span <= 20:
+                decimals = 2
+            elif displayed_span <= 1000:
+                decimals = 1
+            else:
+                decimals = 0
+
+            slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(0, STEPS)
             slider.setValue(round((entry["values"][control] - low) / (high - low) * STEPS))
+            number_field = QDoubleSpinBox()
+            number_field.setDecimals(decimals)
+            number_field.setRange(low * scale, high * scale)
+            number_field.setSingleStep(10 ** -decimals)
+            number_field.setValue(entry["values"][control] * scale)
+            number_field.setKeyboardTracking(False)
+            number_field.setFixedWidth(NUMBER_FIELD_WIDTH)
+            number_field.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-            def moved(position, control=control, low=low, high=high, number=number, scale=scale, decimals=decimals):
-                value = round(low + (high - low) * position / STEPS, 3)
-                number.setText(f"{value * scale:.{decimals}f}")
+            def slider_moved(position, low=low, high=high, scale=scale, number_field=number_field):
+                number_field.setValue((low + (high - low) * position / STEPS) * scale)
+
+            def number_changed(displayed_value, control=control, low=low, high=high, scale=scale, slider=slider):
+                value = round(displayed_value / scale, 7)
+                with QSignalBlocker(slider):
+                    slider.setValue(round((value - low) / (high - low) * STEPS))
                 self.manager.set_filter_value(self.item_id, row, control, value)
 
-            slider.valueChanged.connect(moved)
+            slider.valueChanged.connect(slider_moved)
+            number_field.valueChanged.connect(number_changed)
             line = QHBoxLayout()
             line.addWidget(slider, 1)
-            line.addWidget(number)
+            line.addWidget(number_field)
             form.addRow(label, line)
         reset = QPushButton("Reset defaults")
+        reset.setAutoDefault(False)
         reset.clicked.connect(lambda: self.reset(row))
         form.addRow(reset)
         scroll_area = QScrollArea()

@@ -19,6 +19,10 @@ class Store:
             "allow_volume_boost": True,
             "close_to_tray": True,
             "offline_display": "normal",
+            "enabled_filters": [
+                "rnnoise", "deepfilter", "gain", "highpass", "noisegate", "swh_gate", "swh_sc4m",
+                "swh_fastLookaheadLimiter", "swh_mbeq", "swh_singlePara", "swh_gverb", "swh_pitchScale",
+            ],
         }
         if STORE_PATH.exists():
             self.data.update(json.loads(STORE_PATH.read_text()))

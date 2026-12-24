@@ -1,44 +1,34 @@
-import hashlib, io, json, os, platform, re, shutil, subprocess, urllib.request, zipfile
+import ctypes, functools, hashlib, io, itertools, json, math, os, platform, re, shutil, subprocess, urllib.request, zipfile
 from pathlib import Path
 
-# kind: the LADSPA plugins. Those without a url are installed as a system package. "member" is the path inside a zip.
 PLUGINS = {
     "rnnoise": {
         "file": "librnnoise_ladspa.so", "label": "noise_suppressor_mono", "ports": ("Input", "Output"),
         "url": "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip",
         "sha256": "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa", "member": "linux-rnnoise/ladspa/librnnoise_ladspa.so",
-        "prompt": "Download RNNoise noise suppression from its GitHub page?\nGPL-3.0, installed for your user only.",
     },
     "deepfilter": {
         "file": "libdeep_filter_ladspa.so", "label": "deep_filter_mono", "ports": ("Audio In", "Audio Out"),
         "url": "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/"
                "libdeep_filter_ladspa-0.5.6-x86_64-unknown-linux-gnu.so",
         "sha256": "2ca3205c2911d389604a826a240e745597d50252b5cab81c8248252b335e2236", "member": None,
-        "prompt": "Download DeepFilterNet noise suppression (53 MB) from its GitHub page?\n"
-                  "MIT or Apache-2.0, installed for your user only. It uses more CPU than RNNoise.",
     },
 }
-SWH_PROMPT = ("Install the SWH LADSPA plugins for this filter from your distro's repositories?\n"
-              "GPL, installed for all users. It asks for your password.")
-for kind, filename, label, extra in (
-    ("swhgate", "gate_1410.so", "gate", {"fixed_controls": {
-        "LF key filter (Hz)": 20, "HF key filter (Hz)": 20000,
-        "Output select (-1 = key listen, 0 = gate, 1 = bypass)": 0}}),
-    ("compressor", "sc4m_1916.so", "sc4m", {"fixed_controls": {"RMS/peak": 0}}),
-    ("limiter", "fast_lookahead_limiter_1913.so", "fastLookaheadLimiter", {
-        "stereo_inputs": ("Input 1", "Input 2"), "stereo_outputs": ("Output 1", "Output 2")}),
-    ("equalizer", "mbeq_1197.so", "mbeq", {}),
-    ("parametric", "single_para_1203.so", "singlePara", {}),
-    ("reverb", "gverb_1216.so", "gverb", {"stereo_outputs": ("Left output", "Right output")}),
-    ("pitch", "pitch_scale_1193.so", "pitchScale", {}),
-):
-    PLUGINS[kind] = {"file": filename, "label": label, "ports": ("Input", "Output"), "url": None,
-                     "prompt": SWH_PROMPT, **extra}
+SWH_FILE_PATTERN = "*_[0-9][0-9][0-9][0-9].so"
+PACKAGES = {
+    "rnnoise": ("RNNoise", "Light noise suppression for voice. GPL-3.0, installed for your user only.",
+                ("rnnoise",)),
+    "deepfilter": ("DeepFilterNet", "Stronger noise suppression that uses more CPU. 53 MB, MIT or Apache-2.0, "
+                   "installed for your user only.", ("deepfilter",)),
+    "swh": ("SWH plugins", "A large collection of effects: dynamics, EQ, reverb, delay, distortion and more. "
+            "GPL, installed for all users, asks for your password.",
+            ("swh_gate", "swh_sc4m", "swh_fastLookaheadLimiter", "swh_mbeq", "swh_singlePara", "swh_gverb",
+             "swh_pitchScale")),
+}
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
 CONFIGS = Path.home() / ".config/pipemixer/filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
 
-# type: (title, [(control, label, minimum, maximum, default)])
 FILTERS = {
     "rnnoise": ("Noise suppression (RNNoise)", [("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
     "deepfilter": ("Noise suppression (DeepFilterNet)", [
@@ -49,32 +39,107 @@ FILTERS = {
         ("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04), ("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
         ("Attack (s)", "Attack (ms)", 0, 0.5, 0.005), ("Hold (s)", "Hold (ms)", 0, 1, 0.05),
         ("Release (s)", "Release (ms)", 0, 1, 0.01)]),
-    "swhgate": ("Noise gate", [
-        ("Threshold (dB)", "Threshold (dB)", -70, 0, -40), ("Attack (ms)", "Attack (ms)", 0.1, 500, 5),
-        ("Hold (ms)", "Hold (ms)", 2, 1000, 50), ("Decay (ms)", "Release (ms)", 2, 1000, 100),
-        ("Range (dB)", "Reduction when closed (dB)", -90, 0, -90)]),
-    "compressor": ("Compressor", [
-        ("Threshold level (dB)", "Threshold (dB)", -30, 0, -18), ("Ratio (1:n)", "Ratio (1:n)", 1, 20, 3),
-        ("Attack time (ms)", "Attack (ms)", 1.5, 400, 10), ("Release time (ms)", "Release (ms)", 2, 800, 150),
-        ("Knee radius (dB)", "Knee (dB)", 1, 10, 3), ("Makeup gain (dB)", "Makeup gain (dB)", 0, 24, 0)]),
-    "limiter": ("Limiter", [
-        ("Input gain (dB)", "Input gain (dB)", -20, 20, 0), ("Limit (dB)", "Limit (dB)", -20, 0, -1),
-        ("Release time (s)", "Release (ms)", 0.01, 2, 0.2)]),
-    "equalizer": ("Equalizer (15 bands)", [
-        ("50Hz gain (low shelving)", "50 Hz (dB)", -24, 12, 0),
-        *((f"{frequency}Hz gain", f"{frequency} Hz (dB)", -24, 12, 0) for frequency in (
-            100, 156, 220, 311, 440, 622, 880, 1250, 1750, 2500, 3500, 5000, 10000, 20000))]),
-    "parametric": ("Parametric EQ band", [
-        ("Frequency (Hz)", "Frequency (Hz)", 20, 16000, 1000), ("Gain (dB)", "Gain (dB)", -24, 12, 0),
-        ("Bandwidth (octaves)", "Width (octaves)", 0.1, 4, 1)]),
-    "reverb": ("Reverb", [
-        ("Roomsize (m)", "Room size (m)", 1, 300, 30), ("Reverb time (s)", "Reverb time (ms)", 0.1, 10, 2),
-        ("Damping", "Damping", 0, 1, 0.5), ("Input bandwidth", "Input bandwidth", 0, 1, 0.75),
-        ("Dry signal level (dB)", "Dry level (dB)", -70, 0, 0),
-        ("Early reflection level (dB)", "Early reflections (dB)", -70, 0, -20),
-        ("Tail level (dB)", "Tail level (dB)", -70, 0, -25)]),
-    "pitch": ("Pitch shift", [("Pitch co-efficient", "Pitch multiplier", 0.5, 2, 1)]),
 }
+
+
+class PortRangeHint(ctypes.Structure):
+    _fields_ = [("hints", ctypes.c_int), ("lower_bound", ctypes.c_float), ("upper_bound", ctypes.c_float)]
+
+
+class LadspaDescriptor(ctypes.Structure):
+    _fields_ = [
+        ("unique_id", ctypes.c_ulong), ("label", ctypes.c_char_p), ("properties", ctypes.c_int),
+        ("name", ctypes.c_char_p), ("maker", ctypes.c_char_p), ("copyright", ctypes.c_char_p),
+        ("port_count", ctypes.c_ulong), ("port_descriptors", ctypes.POINTER(ctypes.c_int)),
+        ("port_names", ctypes.POINTER(ctypes.c_char_p)), ("port_range_hints", ctypes.POINTER(PortRangeHint)),
+    ]
+
+
+def plugin_folders():
+    folders = [Path(p) for p in os.environ.get("LADSPA_PATH", "").split(":") if p]
+    folders += [Path("/usr/lib/ladspa"), Path("/usr/lib64/ladspa"), Path("/usr/local/lib/ladspa")]
+    return folders + [*Path("/usr/lib").glob("*/ladspa"), LOCAL]
+
+
+def load_swh_plugins():
+    library_paths = {}
+    for folder in plugin_folders():
+        for path in folder.glob(SWH_FILE_PATTERN):
+            library_paths.setdefault(path.name, path)
+
+    discovered = []
+    for filename, path in library_paths.items():
+        try:
+            get_descriptor = ctypes.CDLL(str(path)).ladspa_descriptor
+        except (OSError, AttributeError):
+            continue
+        get_descriptor.argtypes = [ctypes.c_ulong]
+        get_descriptor.restype = ctypes.POINTER(LadspaDescriptor)
+
+        for plugin_index in itertools.count():
+            descriptor_pointer = get_descriptor(plugin_index)
+            if not descriptor_pointer:
+                break
+            descriptor = descriptor_pointer.contents
+            label = descriptor.label.decode(errors="replace")
+
+            audio_inputs, audio_outputs, controls = [], [], []
+            for port_index in range(descriptor.port_count):
+                port_type = descriptor.port_descriptors[port_index]
+                port_name = descriptor.port_names[port_index].decode(errors="replace")
+                is_input, is_output, is_control, is_audio = (bool(port_type & flag) for flag in (1, 2, 4, 8))
+                if is_audio and is_input:
+                    audio_inputs.append(port_name)
+                elif is_audio and is_output:
+                    audio_outputs.append(port_name)
+                elif is_control and is_input:
+                    range_hint = descriptor.port_range_hints[port_index]
+                    hints = range_hint.hints
+                    bounded_below, bounded_above, toggled = (bool(hints & flag) for flag in (0x1, 0x2, 0x4))
+                    scale = 48000 if hints & 0x8 else 1
+                    minimum = range_hint.lower_bound * scale if bounded_below else None
+                    maximum = range_hint.upper_bound * scale if bounded_above else None
+                    if toggled:
+                        minimum, maximum = 0, 1
+                    if minimum is None:
+                        minimum = 0 if maximum is None or maximum > 0 else maximum - 100
+                    if maximum is None:
+                        maximum = max(minimum * 2, minimum + 100)
+
+                    default_hint = hints & 0x3C0
+                    upper_weight = {0x80: 0.25, 0xC0: 0.5, 0x100: 0.75}.get(default_hint)
+                    if upper_weight is not None:
+                        if hints & 0x10 and minimum > 0 and maximum > 0:
+                            default = math.exp(
+                                math.log(minimum) * (1 - upper_weight) + math.log(maximum) * upper_weight)
+                        else:
+                            default = minimum * (1 - upper_weight) + maximum * upper_weight
+                    else:
+                        default = {0x40: minimum, 0x140: maximum, 0x200: 0, 0x240: 1,
+                                   0x280: 100, 0x2C0: 440}.get(default_hint, 0)
+                    default = min(max(default, minimum), maximum)
+
+                    if hints & 0x20 or toggled:
+                        minimum, maximum, default = round(minimum), round(maximum), round(default)
+                    else:
+                        minimum, maximum, default = (round(number, 4) for number in (minimum, maximum, default))
+                    controls.append((port_name, port_name, minimum, maximum, default))
+
+            if not audio_inputs or not audio_outputs:
+                continue
+            plugin = {"file": filename, "label": label, "ports": (audio_inputs[0], audio_outputs[0])}
+            if len(audio_inputs) > 1:
+                plugin["stereo_inputs"] = tuple(audio_inputs)
+            if len(audio_outputs) > 1:
+                plugin["stereo_outputs"] = tuple(audio_outputs)
+            discovered.append((descriptor.name.decode(errors="replace"), f"swh_{label}", plugin, controls))
+
+    for title, kind, plugin, controls in sorted(discovered, key=lambda item: item[0].lower()):
+        PLUGINS[kind] = plugin
+        FILTERS[kind] = (title, controls)
+
+
+load_swh_plugins()
 
 
 def filtered_name(item_id):
@@ -90,22 +155,20 @@ def supported():
     return bool(version) and tuple(map(int, version.groups())) >= (0, 5)
 
 
+@functools.cache
 def gate_available():
     return any(b"noisegate" in path.read_bytes()
-               for path in Path("/usr").glob("lib*/**/libspa-filter-graph-plugin-builtin.so"))
+               for pattern in ("lib*/spa-0.2/filter-graph", "lib*/*/spa-0.2/filter-graph")
+               for path in Path("/usr").glob(f"{pattern}/libspa-filter-graph-plugin-builtin.so"))
 
 
 def plugin_path(kind):
-    filename = PLUGINS[kind]["file"]
-    folders = [Path(p) for p in os.environ.get("LADSPA_PATH", "").split(":") if p]
-    folders += [Path("/usr/lib/ladspa"), Path("/usr/lib64/ladspa"), Path("/usr/local/lib/ladspa")]
-    folders += [*Path("/usr/lib").glob("*/ladspa"), LOCAL]
-    return next((folder / filename for folder in folders if (folder / filename).is_file()), None)
+    pattern = SWH_FILE_PATTERN if kind == "swh" else PLUGINS[kind]["file"]
+    return next((path for folder in plugin_folders() for path in folder.glob(pattern)), None)
 
 
 def download_plugin(kind):
-    plugin = PLUGINS[kind]
-    if plugin["url"] is None:
+    if kind == "swh":
         for command in (
             ("apt-get", "install", "-y", "swh-plugins"),
             ("dnf", "install", "-y", "ladspa-swh-plugins"),
@@ -115,8 +178,10 @@ def download_plugin(kind):
                 result = subprocess.run(["pkexec", *command], capture_output=True, text=True)
                 if result.returncode or plugin_path(kind) is None:
                     raise RuntimeError(result.stderr.strip() or "The plugin was not installed.")
+                load_swh_plugins()
                 return
         raise RuntimeError("No supported package manager. Install the SWH LADSPA plugins manually.")
+    plugin = PLUGINS[kind]
     if platform.machine() != "x86_64":
         raise RuntimeError("No download for this CPU. Check your distro for a LADSPA package.")
     with urllib.request.urlopen(plugin["url"], timeout=30) as response:
@@ -127,6 +192,25 @@ def download_plugin(kind):
         data = zipfile.ZipFile(io.BytesIO(data)).read(plugin["member"])
     LOCAL.mkdir(parents=True, exist_ok=True)
     (LOCAL / plugin["file"]).write_bytes(data)
+
+
+def uninstall_plugin(kind):
+    if kind != "swh":
+        (LOCAL / PLUGINS[kind]["file"]).unlink()
+        return
+    for command in (
+        ("apt-get", "remove", "-y", "swh-plugins"),
+        ("dnf", "remove", "-y", "ladspa-swh-plugins"),
+        ("pacman", "-R", "--noconfirm", "swh-plugins"),
+    ):
+        if shutil.which(command[0]):
+            result = subprocess.run(["pkexec", *command], capture_output=True, text=True)
+            if result.returncode or plugin_path(kind) is not None:
+                raise RuntimeError(result.stderr.strip() or "The plugins were not uninstalled.")
+            for discovered_kind in [name for name in FILTERS if name.startswith("swh_")]:
+                del FILTERS[discovered_kind], PLUGINS[discovered_kind]
+            return
+    raise RuntimeError("No supported package manager. Uninstall the SWH LADSPA plugins manually.")
 
 
 def control_value(control, value):
@@ -143,7 +227,6 @@ def write_config(item_id, mic_name, mic_label, chain, smart):
             if path is None:
                 raise RuntimeError("A filter plugin is missing.")
             node = {"type": "ladspa", "plugin": str(path), "label": plugin["label"]}
-            controls = {**plugin.get("fixed_controls", {}), **controls}
             input_port, output_port = (f"{name}:{port}" for port in plugin["ports"])
             if "stereo_inputs" in plugin:
                 nodes.append({"type": "builtin", "label": "copy", "name": f"{name}_split"})
@@ -152,7 +235,8 @@ def write_config(item_id, mic_name, mic_label, chain, smart):
                 input_port = f"{name}_split:In"
             if "stereo_outputs" in plugin:
                 nodes.append({"type": "builtin", "label": "mixer", "name": f"{name}_join",
-                              "control": {"Gain 1": 0.5, "Gain 2": 0.5}})
+                              "control": {f"Gain {channel}": 1 / len(plugin["stereo_outputs"])
+                                          for channel in range(1, len(plugin["stereo_outputs"]) + 1)}})
                 internal_links += [{"output": f"{name}:{port}", "input": f"{name}_join:In {channel}"}
                                    for channel, port in enumerate(plugin["stereo_outputs"], 1)]
                 output_port = f"{name}_join:Out"
@@ -176,13 +260,11 @@ def write_config(item_id, mic_name, mic_label, chain, smart):
         },
     }
     if smart:
-        # WirePlumber 0.5 routes every app that uses the mic through the filter
         module["playback.props"].update({
             "media.class": "Audio/Source", "filter.smart": True, "filter.smart.name": filtered_name(item_id),
             "filter.smart.target": {"node.name": mic_name},
         })
     else:
-        # Plain streams that apps cannot pick; PipeMixer makes the links itself
         module["capture.props"]["node.autoconnect"] = False
         module["playback.props"]["node.autoconnect"] = False
     modules = [{"name": f"libpipewire-module-{n}"} for n in ("protocol-native", "client-node", "adapter")]

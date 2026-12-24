@@ -9,6 +9,8 @@ from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QM
 from card_controls import ReorderContainer
 from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
+from filters_dialog import FiltersDialog
+from manage_filters_dialog import ManageFiltersDialog
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 from x11_window_watcher import X11WindowWatcher
 
@@ -55,6 +57,7 @@ class MainWindow(QMainWindow):
                 lambda _, offline_display=offline_display: self.change_setting("offline_display", offline_display)
             )
             offline_display_group.addAction(offline_action)
+        settings_menu.addAction("Manage filters\u2026").triggered.connect(self.manage_filters)
         settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
 
         QApplication.setQuitOnLastWindowClosed(False)
@@ -147,6 +150,11 @@ class MainWindow(QMainWindow):
                 )
 
         QTimer.singleShot(0, self.equalize_columns)
+
+    def manage_filters(self):
+        ManageFiltersDialog(self.pipewire_manager, self).exec()
+        if FiltersDialog.current is not None:
+            FiltersDialog.current.fill_add_menu()
 
     def move_device(self, item_id, position):
         self.pipewire_manager.store.move_item(item_id, position)
