@@ -1,17 +1,23 @@
 import subprocess
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
                                QListWidget, QListWidgetItem, QCheckBox, QMenu, QMessageBox, QPushButton,
-                               QScrollArea, QSlider, QVBoxLayout, QWidget, QLabel)
+                               QScrollArea, QSlider, QSplitter, QVBoxLayout, QWidget, QLabel)
 
 import filters
 from manage_filters_dialog import ManageFiltersDialog
 from peak_meter import FILTERED, PeakMeter
+from spectrum_analyzer import SpectrumAnalyzer
 
 STEPS = 1000
 FILTER_LIST_WIDTH = 320
 NUMBER_FIELD_WIDTH = 110
+SETTINGS_PANE_HEIGHT = 380
+METER_PANE_HEIGHT = 260
+MINIMUM_SPECTRUM_HEIGHT = 120
+SECTION_GAP = 8
+QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum size", not exposed by PySide6.QtWidgets
 
 
 def apply_filter_chain(parent, manager, item_id, chain, apply_to_all=None):
@@ -34,6 +40,7 @@ class FiltersDialog(QDialog):
         """Only one filters window at a time."""
         if cls.current is not None:
             if cls.current.item_id == item_id:
+                cls.current.setWindowState(cls.current.windowState() & ~Qt.WindowState.WindowMinimized)
                 cls.current.show()
                 cls.current.raise_()
                 cls.current.activateWindow()
@@ -50,11 +57,14 @@ class FiltersDialog(QDialog):
 
     def __init__(self, manager, item_id, parent=None):
         super().__init__(parent)
+        # A normal window rather than a dialog, so the window manager can minimize and maximize it
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowMinMaxButtonsHint
+                            | Qt.WindowType.WindowCloseButtonHint)
         self.manager, self.item_id = manager, item_id
         item = manager.store.items[item_id]
         self.chain = item.setdefault("filters", [])
         self.setWindowTitle(f"Filters: {item['display_name']}")
-        self.resize(1100, 420)
+        self.resize(1100, 640)
 
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -83,20 +93,40 @@ class FiltersDialog(QDialog):
         columns = QHBoxLayout()
         columns.addWidget(list_panel)
         columns.addLayout(self.settings, 1)
-        layout = QVBoxLayout(self)
-        layout.addLayout(columns)
-        self.note = QLabel()
-        self.note.setWordWrap(True)
-        layout.addWidget(self.note)
+        settings_pane = QFrame()
+        settings_pane.setObjectName("section")
+        upper = QVBoxLayout(settings_pane)
+        upper.addLayout(columns)
         if filters.supported():
             scope = QCheckBox("Apply to all apps using this mic")
             scope.setChecked(item.get("apply_to_all", False))
             scope.clicked.connect(lambda checked: self.change(self.chain, self.list.currentRow(), checked))
-            layout.addWidget(scope)
+            left.addWidget(scope)
+        meter_pane = QFrame()
+        meter_pane.setObjectName("section")
+        lower = QVBoxLayout(meter_pane)
         self.meter_label = QLabel()
-        layout.addWidget(self.meter_label)
+        lower.addWidget(self.meter_label)
         self.meter = PeakMeter(manager)
-        layout.addWidget(self.meter)
+        lower.addWidget(self.meter)
+        self.spectrum = SpectrumAnalyzer(manager)
+        # The analyzer has a fixed height by default; here it follows the divider
+        self.spectrum.setMinimumHeight(MINIMUM_SPECTRUM_HEIGHT)
+        self.spectrum.setMaximumHeight(QWIDGETSIZE_MAX)
+        lower.addWidget(self.spectrum, 1)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.addWidget(settings_pane)
+        splitter.addWidget(meter_pane)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(SECTION_GAP)  # The gap between the sections is what you drag
+        splitter.setStyleSheet("QFrame#section { border: 1px solid palette(mid); border-radius: 6px; }"
+                               "QSplitter::handle { background: transparent; }")
+        splitter.setStretchFactor(0, 1)  # Resizing the window changes the upper part
+        splitter.setStretchFactor(1, 0)
+        splitter.setSizes([SETTINGS_PANE_HEIGHT, METER_PANE_HEIGHT])
+        layout = QVBoxLayout(self)
+        layout.addWidget(splitter)
 
         self.fill()
         self.list.currentRowChanged.connect(self.show_settings)
@@ -211,8 +241,8 @@ class FiltersDialog(QDialog):
             slider.valueChanged.connect(slider_moved)
             number_field.valueChanged.connect(number_changed)
             line = QHBoxLayout()
-            line.addWidget(slider, 1)
             line.addWidget(number_field)
+            line.addWidget(slider, 1)
             form.addRow(label, line)
         reset = QPushButton("Reset defaults")
         reset.setAutoDefault(False)
@@ -234,11 +264,6 @@ class FiltersDialog(QDialog):
             if item["filters"] is not self.chain:
                 self.chain = item["filters"]
                 self.fill(max(self.list.currentRow(), 0))
-            to_all = item.get("apply_to_all", False) and filters.supported()
-            connected = any(c["source_id"] == self.item_id for c in self.manager.store.connections)
-            self.note.setText("Filters apply to every app using this mic." if to_all else
-                              "Filters apply only to the outputs this mic is connected to." if connected else
-                              "Filters apply only to outputs. This mic isn\u2019t connected to any yet.")
             filtered = any(entry["enabled"] for entry in self.chain)
             self.meter_label.setText("Filtered level" if filtered else "Mic level")
             target = None
@@ -250,7 +275,9 @@ class FiltersDialog(QDialog):
                 if nodes:
                     target = (nodes[0], self.manager.nodes[nodes[0]]["node.name"], None, False)
             self.meter.set_target(target)
+            self.spectrum.set_target(target)
 
     def close_meter(self):
         self.manager.changed.disconnect(self.update_meter)
         self.meter.set_target(None)
+        self.spectrum.set_target(None)

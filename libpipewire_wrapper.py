@@ -394,6 +394,7 @@ PA_PORT_AVAILABLE_NO = 1
 
 PEAKS_PER_SECOND = 25
 PEAK_CHANNELS = 2
+SAMPLE_RATE = 48000
 
 
 class PaSampleSpec(Structure):
@@ -578,14 +579,18 @@ class LibPulseWrapper:
         )
         self.library.pa_threaded_mainloop_unlock(self.mainloop)
 
-    def open_stream(self, device_name, monitor_index, allows_suspend):
+    def open_stream(self, device_name, monitor_index, allows_suspend, captures_samples):
         if not self.mainloop:
             return None
 
-        sample_spec = PaSampleSpec(PA_SAMPLE_FLOAT32LE, PEAKS_PER_SECOND, PEAK_CHANNELS)
+        sample_rate = SAMPLE_RATE if captures_samples else PEAKS_PER_SECOND
+        sample_spec = PaSampleSpec(PA_SAMPLE_FLOAT32LE, sample_rate, PEAK_CHANNELS)
         unset = 0xFFFFFFFF
-        attributes = PaBufferAttr(unset, unset, unset, unset, 4 * PEAK_CHANNELS)
-        flags = PA_STREAM_DONT_MOVE | PA_STREAM_PEAK_DETECT | PA_STREAM_ADJUST_LATENCY
+        fragment_bytes = sample_rate // PEAKS_PER_SECOND * PEAK_CHANNELS * 4
+        attributes = PaBufferAttr(unset, unset, unset, unset, fragment_bytes)
+        flags = PA_STREAM_DONT_MOVE | PA_STREAM_ADJUST_LATENCY
+        if not captures_samples:
+            flags |= PA_STREAM_PEAK_DETECT
         if allows_suspend:
             flags |= PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND
 
@@ -601,11 +606,11 @@ class LibPulseWrapper:
         self.library.pa_threaded_mainloop_unlock(self.mainloop)
         return stream
 
-    def take_peak(self, stream):
+    def read_stream(self, stream):
         if stream not in self.streams:
-            return 0.0
+            return b""
 
-        peak = 0.0
+        chunks = []
         data = c_void_p()
         byte_count = c_size_t()
         self.library.pa_threaded_mainloop_lock(self.mainloop)
@@ -613,11 +618,10 @@ class LibPulseWrapper:
             if self.library.pa_stream_peek(stream, byref(data), byref(byte_count)) < 0 or not byte_count.value:
                 break
             if data.value:
-                samples = (ctypes.c_float * (byte_count.value // 4)).from_address(data.value)
-                peak = max(peak, max(map(abs, samples), default=0.0))
+                chunks.append(ctypes.string_at(data.value, byte_count.value))
             self.library.pa_stream_drop(stream)
         self.library.pa_threaded_mainloop_unlock(self.mainloop)
-        return peak
+        return b"".join(chunks)
 
     def close_stream(self, stream):
         if stream not in self.streams:

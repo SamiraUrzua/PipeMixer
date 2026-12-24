@@ -10,8 +10,8 @@ from PySide6.QtCore import QObject, QProcess, QSocketNotifier, QStandardPaths, Q
 from PySide6.QtGui import QIcon
 
 import filters
+from audio_tap import AudioTap
 from libpipewire_wrapper import SOURCE_MEDIA_CLASSES, LibPipewireWrapper, LibPulseWrapper
-from peak_meter import FilterRecorder, PeakMeter
 from store import Store
 
 VIRTUAL_MIC_CONFIGURATION_DIRECTORY = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
@@ -197,6 +197,7 @@ class PipewireManager(QObject):
         finally:
             for cache in (self.nodes, self.ports, self.links, self.volumes, self.restore_deadlines, self.running_node_ids, self.default_node_names, self.sink_ports):
                 cache.clear()
+            self.changed.emit()
             self.connect_to_pipewire()
             self.refresh_ui()
 
@@ -505,9 +506,9 @@ class PipewireManager(QObject):
                 wanted += self.node_port_pairs(self.nodes_for_item(item_id), captures)
 
         # Feed each filtered meter's recorder from its filter's output
-        for meter in PeakMeter.active_meters:
-            recorder = meter.stream
-            if isinstance(recorder, FilterRecorder) and recorder.item_id in self.store.items:
+        for tap in AudioTap.taps.values():
+            recorder = tap.recorder
+            if recorder is not None and recorder.item_id in self.store.items:
                 nodes = [i for i, p in self.nodes.items() if p.get("node.name") == recorder.node_name]
                 wanted += self.node_port_pairs(self.source_nodes(recorder.item_id), nodes)
 
@@ -603,8 +604,7 @@ class PipewireManager(QObject):
         self.reconcile_timer.stop()
         self.refresh_timer.stop()
         self.store.save()
-        for meter in list(PeakMeter.active_meters):
-            meter.stop()
+        AudioTap.close_all()
         self.close_metadata_process()
         self.close_peaks()
         self.wrapper.close()
