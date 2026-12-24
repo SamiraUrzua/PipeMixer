@@ -82,7 +82,7 @@ QFrame#deviceWidget[muted="true"] QSlider::handle:horizontal { border-color: #d1
 /* Sources section */
 #sourcesToggle {
     background: transparent; border: none; border-radius: 6px;
-    padding: 4px 6px; color: #9aa2b5; font-weight: 600;
+    padding: 4px 6px; color: #9aa2b5; font-size: 15px; font-weight: 600;
 }
 #sourcesToggle:hover { color: #e8eaf0; background: #222633; }
 #sourcesToggle:disabled { color: #5d657a; background: transparent; }
