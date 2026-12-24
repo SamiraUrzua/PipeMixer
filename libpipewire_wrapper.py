@@ -295,7 +295,7 @@ class LibPipewireWrapper:
             return
 
         # A filter's input is a stream, but PipeMixer has to see it to link the mic to it
-        is_filter_input = properties.get("node.name", "").startswith("pipemixer_capture_")
+        is_filter_input = properties.get("node.name", "").startswith(("pipemixer_capture_", "pipemixer_meter_"))
         if not is_filter_input and properties.get("media.class") not in ("Audio/Sink", *SOURCE_MEDIA_CLASSES):
             return
 

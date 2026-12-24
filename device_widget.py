@@ -6,7 +6,7 @@ import filters
 from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
 from device_dialog import DeviceDialog
 from filters_dialog import FiltersDialog, apply_filter_chain
-from peak_meter import PeakMeter
+from peak_meter import FILTERED, PeakMeter
 from pipewire_manager import SOURCE_MEDIA_CLASSES
 
 MAXIMUM_VOLUME_PERCENT = 150
@@ -107,7 +107,7 @@ class DeviceWidget(DraggableFrame):
                 section_button = QPushButton("Filters")
                 section_button.setObjectName("filtersButton")
                 section_button.clicked.connect(
-                    lambda: FiltersDialog(self.pipewire_manager, self.item_id, self.window()).show()
+                    lambda: FiltersDialog.open_for(self.pipewire_manager, self.item_id, self.window())
                 )
                 self.filters_button = section_button
             section_button.setProperty("role", "card")
@@ -164,9 +164,10 @@ class DeviceWidget(DraggableFrame):
             self.filters_button.setProperty("active", bool(active))
             self.filters_button.style().unpolish(self.filters_button)
             self.filters_button.style().polish(self.filters_button)
-        if active and peak_target and item.get("apply_to_all") and filters.supported():
-            for node_id in self.pipewire_manager.source_nodes(self.item_id):
-                peak_target = (node_id, filters.filtered_name(self.item_id), None, False)
+        if active and not self.is_output:
+            # A filtered mic shows its level after the filters
+            audible = not item["muted"] and self.pipewire_manager.source_nodes(self.item_id)
+            peak_target = (FILTERED, self.item_id) if node_ids and audible else None
         collapsed = self.store.data["offline_display"] != "normal" and (offline or inactive or unplugged)
         self.level_block.setVisible(not collapsed)
         show_peaks = self.store.data["show_peaks"] and self.pipewire_manager.peaks is not None and not collapsed

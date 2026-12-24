@@ -11,6 +11,7 @@ from PySide6.QtGui import QIcon
 
 import filters
 from libpipewire_wrapper import SOURCE_MEDIA_CLASSES, LibPipewireWrapper, LibPulseWrapper
+from peak_meter import FilterRecorder, PeakMeter
 from store import Store
 
 VIRTUAL_MIC_CONFIGURATION_DIRECTORY = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
@@ -503,6 +504,13 @@ class PipewireManager(QObject):
                 captures = [i for i, p in self.nodes.items() if p.get("node.name") == capture]
                 wanted += self.node_port_pairs(self.nodes_for_item(item_id), captures)
 
+        # Feed each filtered meter's recorder from its filter's output
+        for meter in PeakMeter.active_meters:
+            recorder = meter.stream
+            if isinstance(recorder, FilterRecorder) and recorder.item_id in self.store.items:
+                nodes = [i for i, p in self.nodes.items() if p.get("node.name") == recorder.node_name]
+                wanted += self.node_port_pairs(self.source_nodes(recorder.item_id), nodes)
+
         for pair in wanted:
             if pair not in linked_pairs:
                 self.wrapper.create_link(*pair)
@@ -595,6 +603,8 @@ class PipewireManager(QObject):
         self.reconcile_timer.stop()
         self.refresh_timer.stop()
         self.store.save()
+        for meter in list(PeakMeter.active_meters):
+            meter.stop()
         self.close_metadata_process()
         self.close_peaks()
         self.wrapper.close()

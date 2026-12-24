@@ -5,7 +5,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFormLa
                                QCheckBox, QMenu, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget, QLabel)
 
 import filters
-from peak_meter import PeakMeter
+from peak_meter import FILTERED, PeakMeter
 
 STEPS = 1000
 
@@ -23,6 +23,27 @@ def apply_filter_chain(parent, manager, item_id, chain, apply_to_all=None):
 
 
 class FiltersDialog(QDialog):
+    current = None
+
+    @classmethod
+    def open_for(cls, manager, item_id, parent=None):
+        """Only one filters window at a time."""
+        if cls.current is not None:
+            if cls.current.item_id == item_id:
+                cls.current.show()
+                cls.current.raise_()
+                cls.current.activateWindow()
+                return
+            cls.current.close()
+        cls.current = cls(manager, item_id, parent)
+        cls.current.finished.connect(cls.forget)
+        cls.current.show()
+
+    @classmethod
+    def forget(cls):
+        cls.current.deleteLater()
+        cls.current = None
+
     def __init__(self, manager, item_id, parent=None):
         super().__init__(parent)
         self.manager, self.item_id = manager, item_id
@@ -182,24 +203,16 @@ class FiltersDialog(QDialog):
             self.note.setText("Filters apply to every app using this mic." if to_all else
                               "Filters apply only to the outputs this mic is connected to." if connected else
                               "Filters apply only to outputs. This mic isn\u2019t connected to any yet.")
-            # A filter hidden from apps can only be metered while it is linked to an output. Without that,
-            # pipewire-pulse sends a reply that drops the connection shared by every meter in the app.
-            links = set(self.manager.links.values())
-            linked = any(
-                pair in links
-                for c in self.manager.store.connections if c["source_id"] == self.item_id and c["enabled"]
-                for pair in self.manager.port_pairs(self.item_id, c["output_id"])
-            )
-            filtered = any(entry["enabled"] for entry in self.chain) and (to_all or linked)
-            self.meter_label.setText("Filtered level" if filtered else "Mic level (before filters)")
-            nodes = self.manager.source_nodes(self.item_id) if filtered else self.manager.nodes_for_item(self.item_id)
+            filtered = any(entry["enabled"] for entry in self.chain)
+            self.meter_label.setText("Filtered level" if filtered else "Mic level")
             target = None
-            if nodes:
-                properties = self.manager.nodes[nodes[0]]
-                if properties["media.class"].startswith("Stream/"):
-                    target = (nodes[0], None, int(properties.get("object.serial", nodes[0])), False)
-                else:
-                    target = (nodes[0], properties["node.name"], None, False)
+            if filtered:
+                if self.manager.source_nodes(self.item_id):
+                    target = (FILTERED, self.item_id)
+            else:
+                nodes = self.manager.nodes_for_item(self.item_id)
+                if nodes:
+                    target = (nodes[0], self.manager.nodes[nodes[0]]["node.name"], None, False)
             self.meter.set_target(target)
 
     def close_meter(self):

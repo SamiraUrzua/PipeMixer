@@ -1,7 +1,12 @@
+import itertools
+import json
 import math
+import os
+import subprocess
 import time
+from array import array
 
-from PySide6.QtCore import QRectF, QTimer
+from PySide6.QtCore import QProcess, QRectF, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -12,6 +17,40 @@ PEAK_HOLD_SECONDS = 1.5
 CLIP_HOLD_SECONDS = 2
 FRAME_MILLISECONDS = 40
 PAUSE_DELAY_MILLISECONDS = 3000
+FILTERED = "filtered"  # target: (FILTERED, item_id)
+
+
+class FilterRecorder:
+    """A pw-record stream that PipeMixer links to a filter's output."""
+
+    numbers = itertools.count()
+    raw_option = None
+
+    def __init__(self, item_id):
+        self.item_id = item_id
+        self.node_name = f"pipemixer_meter_{os.getpid()}_{next(self.numbers)}"
+        self.remainder = b""
+        if FilterRecorder.raw_option is None:
+            # Newer versions need --raw to write plain samples, 1.0 does it without and rejects the option
+            usage = subprocess.run(["pw-record", "--help"], capture_output=True, text=True)
+            FilterRecorder.raw_option = ["--raw"] if "--raw" in usage.stdout + usage.stderr else []
+        properties = {"node.name": self.node_name, "node.description": "PipeMixer meter", "node.autoconnect": False,
+                      "stream.monitor": True}  # tells sound managers this is only a level meter
+        self.process = QProcess()
+        self.process.start("pw-record", [
+            *self.raw_option, "--target", "0", "--rate", "48000", "--channels", "1", "--format", "f32",
+            "--latency", "40ms", "-P", json.dumps(properties), "-",
+        ])
+
+    def take_peak(self):
+        data = self.remainder + bytes(self.process.readAllStandardOutput())
+        whole = len(data) - len(data) % 4
+        self.remainder = data[whole:]
+        return max(map(abs, array("f", data[:whole])), default=0.0)
+
+    def close(self):
+        self.process.kill()
+        self.process.waitForFinished(500)
 
 
 class PeakMeter(QWidget):
@@ -67,8 +106,11 @@ class PeakMeter(QWidget):
         peaks = self.pipewire_manager.peaks
         if self.paused or self.target is None or peaks is None:
             return
-        _, device_name, monitor_index, allows_suspend = self.target
-        self.stream = peaks.open_stream(device_name, monitor_index, allows_suspend)
+        if self.target[0] == FILTERED:
+            self.stream = FilterRecorder(self.target[1])
+        else:
+            _, device_name, monitor_index, allows_suspend = self.target
+            self.stream = peaks.open_stream(device_name, monitor_index, allows_suspend)
         if self.stream is None:
             return
 
@@ -83,7 +125,10 @@ class PeakMeter(QWidget):
             self.active_meters.discard(self)
             if not self.active_meters:
                 self.shared_frame_timer.stop()
-            self.pipewire_manager.peaks.close_stream(self.stream)
+            if isinstance(self.stream, FilterRecorder):
+                self.stream.close()
+            else:
+                self.pipewire_manager.peaks.close_stream(self.stream)
             self.stream = None
         self.reset()
         self.update()
@@ -95,7 +140,10 @@ class PeakMeter(QWidget):
 
     def advance(self):
         now = time.monotonic()
-        peak = self.pipewire_manager.peaks.take_peak(self.stream)
+        if isinstance(self.stream, FilterRecorder):
+            peak = self.stream.take_peak()
+        else:
+            peak = self.pipewire_manager.peaks.take_peak(self.stream)
         if peak >= 1:
             self.clipped_until = now + CLIP_HOLD_SECONDS
 
