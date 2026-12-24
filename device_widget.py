@@ -54,9 +54,9 @@ class DeviceWidget(DraggableFrame):
         title_row.addWidget(remove_button)
         card_layout.addLayout(title_row)
 
-        level_block = QWidget()
-        level_block.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.level_grid = QGridLayout(level_block)
+        self.level_block = QWidget()
+        self.level_block.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.level_grid = QGridLayout(self.level_block)
         self.level_grid.setContentsMargins(0, 0, 0, 0)
         self.level_grid.setHorizontalSpacing(8)
         self.level_grid.setVerticalSpacing(4)
@@ -78,7 +78,7 @@ class DeviceWidget(DraggableFrame):
         self.level_grid.setRowMinimumHeight(2, 4)
         self.level_grid.addWidget(self.volume_label, 0, 1, 3, 1)
         self.level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
-        card_layout.addWidget(level_block)
+        card_layout.addWidget(self.level_block)
 
         is_app = item["node_name"] and any(
             properties.get("node.name") == item["node_name"] and properties["media.class"].startswith("Stream/")
@@ -111,6 +111,7 @@ class DeviceWidget(DraggableFrame):
                 )
                 self.filters_button = section_button
             section_button.setProperty("role", "card")
+            self.section_button = section_button
 
             section_row.addWidget(self.section_toggle)
             section_row.addStretch()
@@ -166,7 +167,9 @@ class DeviceWidget(DraggableFrame):
         if active and peak_target and item.get("apply_to_all") and filters.supported():
             for node_id in self.pipewire_manager.source_nodes(self.item_id):
                 peak_target = (node_id, filters.filtered_name(self.item_id), None, False)
-        show_peaks = self.store.show_peaks and self.pipewire_manager.peaks is not None
+        collapsed = self.store.data["offline_display"] != "normal" and (offline or inactive or unplugged)
+        self.level_block.setVisible(not collapsed)
+        show_peaks = self.store.data["show_peaks"] and self.pipewire_manager.peaks is not None and not collapsed
         self.peak_meter.setVisible(show_peaks)
         self.peak_meter.set_target(peak_target if show_peaks else None)
         self.level_grid.removeWidget(self.volume_slider)
@@ -180,6 +183,7 @@ class DeviceWidget(DraggableFrame):
 
         if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
             self.volume_slider.blockSignals(True)
+            self.volume_slider.setMaximum(MAXIMUM_VOLUME_PERCENT if self.store.data["allow_volume_boost"] else 100)
             self.volume_slider.setValue(round((volume or 0) * 100))
             self.volume_slider.blockSignals(False)
             self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
@@ -221,7 +225,9 @@ class DeviceWidget(DraggableFrame):
         self.section_toggle.setText(f"{self.section_title} ({len(rows)})")
         self.section_toggle.setEnabled(bool(rows))
         self.section_toggle.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
-        self.rows_container.setVisible(expanded)
+        self.section_toggle.setVisible(not collapsed)
+        self.section_button.setVisible(not collapsed)
+        self.rows_container.setVisible(expanded and not collapsed)
 
         if rows == self.shown_rows:
             return

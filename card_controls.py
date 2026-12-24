@@ -135,7 +135,10 @@ class ReorderContainer(QWidget):
 
         layout_widgets = [self.cards_layout.itemAt(index).widget() for index in range(self.cards_layout.count())]
         other_cards = [widget for widget in layout_widgets if widget not in (None, self.dragged_card, self.ghost_card)]
-        self.drop_position = sum(card.geometry().center().y() < cursor_position.y() for card in other_cards)
+        cards_below = [
+            card for card in other_cards if not card.isHidden() and card.geometry().center().y() >= cursor_position.y()
+        ]
+        self.drop_position = other_cards.index(cards_below[0]) if cards_below else len(other_cards)
 
         self.ghost_card.setFixedHeight(self.dragged_card.height())
         self.dragged_card.hide()

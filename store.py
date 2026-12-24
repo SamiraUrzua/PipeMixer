@@ -10,7 +10,16 @@ SAVE_DELAY_MILLISECONDS = 1000
 
 class Store:
     def __init__(self):
-        self.data = {"sources": {}, "outputs": {}, "connections": [], "window_size": None, "show_peaks": True}
+        self.data = {
+            "sources": {},
+            "outputs": {},
+            "connections": [],
+            "window_size": None,
+            "show_peaks": True,
+            "allow_volume_boost": True,
+            "close_to_tray": True,
+            "offline_display": "normal",
+        }
         if STORE_PATH.exists():
             self.data.update(json.loads(STORE_PATH.read_text()))
 
@@ -44,13 +53,8 @@ class Store:
         self.data["window_size"] = list(size)
         self.save_later()
 
-    @property
-    def show_peaks(self):
-        return self.data["show_peaks"]
-
-    @show_peaks.setter
-    def show_peaks(self, show_peaks):
-        self.data["show_peaks"] = show_peaks
+    def set_setting(self, setting_name, value):
+        self.data[setting_name] = value
         self.save_later()
 
     def add_item(self, section, node_name, display_name, icon, is_virtual, port_name=None):

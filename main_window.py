@@ -1,9 +1,10 @@
 import math
 import subprocess
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QRegion
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon, QRegion
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 
 from card_controls import ReorderContainer
 from device_widget import DeviceWidget
@@ -30,12 +31,43 @@ class MainWindow(QMainWindow):
         self.menuBar().setNativeMenuBar(False)
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.setObjectName("settingsMenu")
-        show_peaks_action = settings_menu.addAction("Show peak meters")
-        show_peaks_action.setCheckable(True)
-        show_peaks_action.setChecked(pipewire_manager.store.show_peaks)
-        show_peaks_action.setEnabled(pipewire_manager.peaks is not None)
-        show_peaks_action.toggled.connect(self.set_show_peaks)
+        for setting_name, label, available in (
+            ("show_peaks", "Show peak meters", pipewire_manager.peaks is not None),
+            ("allow_volume_boost", "Allow volume above 100%", True),
+            ("close_to_tray", "Close to tray", QSystemTrayIcon.isSystemTrayAvailable()),
+        ):
+            setting_action = settings_menu.addAction(label)
+            setting_action.setCheckable(True)
+            setting_action.setChecked(pipewire_manager.store.data[setting_name])
+            setting_action.setEnabled(available)
+            setting_action.toggled.connect(
+                lambda checked, setting_name=setting_name: self.change_setting(setting_name, checked)
+            )
+
+        offline_menu = settings_menu.addMenu("Offline devices")
+        offline_menu.setObjectName("settingsMenu")
+        offline_display_group = QActionGroup(self)
+        for offline_display, label in (("normal", "Normal"), ("short", "Short"), ("hidden", "Hidden")):
+            offline_action = offline_menu.addAction(label)
+            offline_action.setCheckable(True)
+            offline_action.setChecked(pipewire_manager.store.data["offline_display"] == offline_display)
+            offline_action.triggered.connect(
+                lambda _, offline_display=offline_display: self.change_setting("offline_display", offline_display)
+            )
+            offline_display_group.addAction(offline_action)
         settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
+
+        QApplication.setQuitOnLastWindowClosed(False)
+        fallback_icon = QIcon(str(Path(__file__).with_name("icons") / "speaker.svg"))
+        self.tray_icon = QSystemTrayIcon(QIcon.fromTheme("audio-volume-high", fallback_icon), self)
+        self.tray_icon.setToolTip("PipeMixer")
+        self.tray_icon.activated.connect(
+            lambda reason: self.show_from_tray() if reason == QSystemTrayIcon.ActivationReason.Trigger else None
+        )
+        tray_menu = QMenu(self)
+        tray_menu.addAction("Show PipeMixer").triggered.connect(self.show_from_tray)
+        tray_menu.addAction("Quit").triggered.connect(self.quit_application)
+        self.tray_icon.setContextMenu(tray_menu)
 
         central_widget = QWidget()
         columns_layout = QHBoxLayout(central_widget)
@@ -86,6 +118,7 @@ class MainWindow(QMainWindow):
 
     def refresh(self):
         store = self.pipewire_manager.store
+        self.tray_icon.setVisible(store.data["close_to_tray"])
 
         for item_id in list(self.device_widgets):
             if item_id not in store.items:
@@ -97,17 +130,20 @@ class MainWindow(QMainWindow):
         for column_name, column_items in (("sources", store.sources), ("outputs", store.outputs)):
             cards_layout = self.column_layouts[column_name]
             for position, item_id in enumerate(column_items):
-                if item_id in self.device_widgets:
-                    device_widget = self.device_widgets[item_id]
+                device_widget = self.device_widgets.get(item_id)
+                if device_widget is None:
+                    device_widget = DeviceWidget(self.pipewire_manager, item_id)
+                    cards_layout.insertWidget(position, device_widget)
+                    self.device_widgets[item_id] = device_widget
+                else:
                     if cards_layout.indexOf(device_widget) != position:
                         cards_layout.removeWidget(device_widget)
                         cards_layout.insertWidget(position, device_widget)
                     device_widget.refresh()
-                    continue
 
-                device_widget = DeviceWidget(self.pipewire_manager, item_id)
-                cards_layout.insertWidget(position, device_widget)
-                self.device_widgets[item_id] = device_widget
+                device_widget.setVisible(
+                    store.data["offline_display"] != "hidden" or bool(self.pipewire_manager.nodes_for_item(item_id))
+                )
 
         QTimer.singleShot(0, self.equalize_columns)
 
@@ -115,9 +151,19 @@ class MainWindow(QMainWindow):
         self.pipewire_manager.store.move_item(item_id, position)
         self.refresh()
 
-    def set_show_peaks(self, show_peaks):
-        self.pipewire_manager.store.show_peaks = show_peaks
+    def change_setting(self, setting_name, value):
+        self.pipewire_manager.store.set_setting(setting_name, value)
         self.pipewire_manager.refresh_ui()
+
+    def show_from_tray(self):
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_application(self):
+        self.pipewire_manager.store.window_size = (self.width(), self.height())
+        QApplication.exit()
 
     def pause_unseen_meters(self):
         window_handle = self.windowHandle()
@@ -206,4 +252,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.pipewire_manager.store.window_size = (self.width(), self.height())
+        if self.pipewire_manager.store.data["close_to_tray"] and QSystemTrayIcon.isSystemTrayAvailable():
+            event.ignore()
+            self.hide()
+            return
+
         super().closeEvent(event)
+        QApplication.exit()
