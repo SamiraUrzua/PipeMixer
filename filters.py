@@ -1,7 +1,7 @@
-import hashlib, io, json, os, platform, re, subprocess, urllib.request, zipfile
+import hashlib, io, json, os, platform, re, shutil, subprocess, urllib.request, zipfile
 from pathlib import Path
 
-# kind: the LADSPA plugins that are downloaded on request. "member" is the path inside a zip.
+# kind: the LADSPA plugins. Those without a url are installed as a system package. "member" is the path inside a zip.
 PLUGINS = {
     "rnnoise": {
         "file": "librnnoise_ladspa.so", "label": "noise_suppressor_mono", "ports": ("Input", "Output"),
@@ -18,6 +18,22 @@ PLUGINS = {
                   "MIT or Apache-2.0, installed for your user only. It uses more CPU than RNNoise.",
     },
 }
+SWH_PROMPT = ("Install the SWH LADSPA plugins for this filter from your distro's repositories?\n"
+              "GPL, installed for all users. It asks for your password.")
+for kind, filename, label, extra in (
+    ("swhgate", "gate_1410.so", "gate", {"fixed_controls": {
+        "LF key filter (Hz)": 20, "HF key filter (Hz)": 20000,
+        "Output select (-1 = key listen, 0 = gate, 1 = bypass)": 0}}),
+    ("compressor", "sc4m_1916.so", "sc4m", {"fixed_controls": {"RMS/peak": 0}}),
+    ("limiter", "fast_lookahead_limiter_1913.so", "fastLookaheadLimiter", {
+        "stereo_inputs": ("Input 1", "Input 2"), "stereo_outputs": ("Output 1", "Output 2")}),
+    ("equalizer", "mbeq_1197.so", "mbeq", {}),
+    ("parametric", "single_para_1203.so", "singlePara", {}),
+    ("reverb", "gverb_1216.so", "gverb", {"stereo_outputs": ("Left output", "Right output")}),
+    ("pitch", "pitch_scale_1193.so", "pitchScale", {}),
+):
+    PLUGINS[kind] = {"file": filename, "label": label, "ports": ("Input", "Output"), "url": None,
+                     "prompt": SWH_PROMPT, **extra}
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
 CONFIGS = Path.home() / ".config/pipemixer/filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
@@ -33,6 +49,31 @@ FILTERS = {
         ("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04), ("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
         ("Attack (s)", "Attack (ms)", 0, 0.5, 0.005), ("Hold (s)", "Hold (ms)", 0, 1, 0.05),
         ("Release (s)", "Release (ms)", 0, 1, 0.01)]),
+    "swhgate": ("Noise gate", [
+        ("Threshold (dB)", "Threshold (dB)", -70, 0, -40), ("Attack (ms)", "Attack (ms)", 0.1, 500, 5),
+        ("Hold (ms)", "Hold (ms)", 2, 1000, 50), ("Decay (ms)", "Release (ms)", 2, 1000, 100),
+        ("Range (dB)", "Reduction when closed (dB)", -90, 0, -90)]),
+    "compressor": ("Compressor", [
+        ("Threshold level (dB)", "Threshold (dB)", -30, 0, -18), ("Ratio (1:n)", "Ratio (1:n)", 1, 20, 3),
+        ("Attack time (ms)", "Attack (ms)", 1.5, 400, 10), ("Release time (ms)", "Release (ms)", 2, 800, 150),
+        ("Knee radius (dB)", "Knee (dB)", 1, 10, 3), ("Makeup gain (dB)", "Makeup gain (dB)", 0, 24, 0)]),
+    "limiter": ("Limiter", [
+        ("Input gain (dB)", "Input gain (dB)", -20, 20, 0), ("Limit (dB)", "Limit (dB)", -20, 0, -1),
+        ("Release time (s)", "Release (ms)", 0.01, 2, 0.2)]),
+    "equalizer": ("Equalizer (15 bands)", [
+        ("50Hz gain (low shelving)", "50 Hz (dB)", -24, 12, 0),
+        *((f"{frequency}Hz gain", f"{frequency} Hz (dB)", -24, 12, 0) for frequency in (
+            100, 156, 220, 311, 440, 622, 880, 1250, 1750, 2500, 3500, 5000, 10000, 20000))]),
+    "parametric": ("Parametric EQ band", [
+        ("Frequency (Hz)", "Frequency (Hz)", 20, 16000, 1000), ("Gain (dB)", "Gain (dB)", -24, 12, 0),
+        ("Bandwidth (octaves)", "Width (octaves)", 0.1, 4, 1)]),
+    "reverb": ("Reverb", [
+        ("Roomsize (m)", "Room size (m)", 1, 300, 30), ("Reverb time (s)", "Reverb time (ms)", 0.1, 10, 2),
+        ("Damping", "Damping", 0, 1, 0.5), ("Input bandwidth", "Input bandwidth", 0, 1, 0.75),
+        ("Dry signal level (dB)", "Dry level (dB)", -70, 0, 0),
+        ("Early reflection level (dB)", "Early reflections (dB)", -70, 0, -20),
+        ("Tail level (dB)", "Tail level (dB)", -70, 0, -25)]),
+    "pitch": ("Pitch shift", [("Pitch co-efficient", "Pitch multiplier", 0.5, 2, 1)]),
 }
 
 
@@ -64,6 +105,18 @@ def plugin_path(kind):
 
 def download_plugin(kind):
     plugin = PLUGINS[kind]
+    if plugin["url"] is None:
+        for command in (
+            ("apt-get", "install", "-y", "swh-plugins"),
+            ("dnf", "install", "-y", "ladspa-swh-plugins"),
+            ("pacman", "-S", "--noconfirm", "--needed", "swh-plugins"),
+        ):
+            if shutil.which(command[0]):
+                result = subprocess.run(["pkexec", *command], capture_output=True, text=True)
+                if result.returncode or plugin_path(kind) is None:
+                    raise RuntimeError(result.stderr.strip() or "The plugin was not installed.")
+                return
+        raise RuntimeError("No supported package manager. Install the SWH LADSPA plugins manually.")
     if platform.machine() != "x86_64":
         raise RuntimeError("No download for this CPU. Check your distro for a LADSPA package.")
     with urllib.request.urlopen(plugin["url"], timeout=30) as response:
@@ -81,16 +134,29 @@ def control_value(control, value):
 
 
 def write_config(item_id, mic_name, mic_label, chain, smart):
-    nodes, ports = [], []
+    nodes, ports, internal_links = [], [], []
     for index, entry in enumerate(chain):
         kind, name = entry["type"], f"f{index}"
         controls = {c: control_value(c, entry["values"][c]) for c, *_ in FILTERS[kind][1]}
         if kind in PLUGINS:
             plugin, path = PLUGINS[kind], plugin_path(kind)
             if path is None:
-                raise RuntimeError("A noise suppression plugin is missing.")
+                raise RuntimeError("A filter plugin is missing.")
             node = {"type": "ladspa", "plugin": str(path), "label": plugin["label"]}
-            ports.append(tuple(f"{name}:{port}" for port in plugin["ports"]))
+            controls = {**plugin.get("fixed_controls", {}), **controls}
+            input_port, output_port = (f"{name}:{port}" for port in plugin["ports"])
+            if "stereo_inputs" in plugin:
+                nodes.append({"type": "builtin", "label": "copy", "name": f"{name}_split"})
+                internal_links += [{"output": f"{name}_split:Out", "input": f"{name}:{port}"}
+                                   for port in plugin["stereo_inputs"]]
+                input_port = f"{name}_split:In"
+            if "stereo_outputs" in plugin:
+                nodes.append({"type": "builtin", "label": "mixer", "name": f"{name}_join",
+                              "control": {"Gain 1": 0.5, "Gain 2": 0.5}})
+                internal_links += [{"output": f"{name}:{port}", "input": f"{name}_join:In {channel}"}
+                                   for channel, port in enumerate(plugin["stereo_outputs"], 1)]
+                output_port = f"{name}_join:Out"
+            ports.append((input_port, output_port))
         else:
             label = {"gain": "linear", "highpass": "bq_highpass", "noisegate": "noisegate"}[kind]
             node = {"type": "builtin", "label": label}
@@ -101,7 +167,7 @@ def write_config(item_id, mic_name, mic_label, chain, smart):
         "node.description": f"{mic_label} (filtered)",
         "filter.graph": {
             "nodes": nodes,
-            "links": [{"output": a[1], "input": b[0]} for a, b in zip(ports, ports[1:])],
+            "links": internal_links + [{"output": a[1], "input": b[0]} for a, b in zip(ports, ports[1:])],
             "inputs": [ports[0][0]], "outputs": [ports[-1][1]],
         },
         "capture.props": {**common, "node.name": f"pipemixer_capture_{item_id}", "node.passive": True},

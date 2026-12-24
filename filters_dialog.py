@@ -2,7 +2,7 @@ import subprocess
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QFormLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-                               QCheckBox, QMenu, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget, QLabel)
+                               QCheckBox, QMenu, QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget, QLabel)
 
 import filters
 from peak_meter import FILTERED, PeakMeter
@@ -57,8 +57,9 @@ class FiltersDialog(QDialog):
         add, remove = QPushButton("+ Add"), QPushButton("Remove")
         add.setProperty("role", "primary")
         menu = QMenu(self)
+        unused_gate = "swhgate" if filters.gate_available() else "noisegate"
         for kind, (title, _) in filters.FILTERS.items():
-            if kind != "noisegate" or filters.gate_available():
+            if kind != unused_gate:
                 menu.addAction(title, lambda kind=kind: self.add(kind))
         add.setMenu(menu)
         remove.clicked.connect(self.remove)
@@ -117,9 +118,10 @@ class FiltersDialog(QDialog):
 
     def add(self, kind):
         if kind in filters.PLUGINS and filters.plugin_path(kind) is None:
-            box = QMessageBox(QMessageBox.Icon.Question, "Noise suppression",
+            action = "Install" if filters.PLUGINS[kind]["url"] is None else "Download"
+            box = QMessageBox(QMessageBox.Icon.Question, filters.FILTERS[kind][0],
                               filters.PLUGINS[kind]["prompt"], parent=self)
-            download = box.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
+            download = box.addButton(action, QMessageBox.ButtonRole.AcceptRole)
             box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
             box.exec()
             if box.clickedButton() is not download:
@@ -129,7 +131,7 @@ class FiltersDialog(QDialog):
                 filters.download_plugin(kind)
             except Exception as error:
                 QApplication.restoreOverrideCursor()
-                QMessageBox.warning(self, "Download failed", str(error))
+                QMessageBox.warning(self, f"{action} failed", str(error))
                 return
             finally:
                 QApplication.restoreOverrideCursor()
@@ -164,7 +166,8 @@ class FiltersDialog(QDialog):
             slider, number = QSlider(Qt.Orientation.Horizontal), QLabel()
             # Small values are shown in ms or percent, so one decimal is enough
             scale = 1000 if control.endswith("(s)") else 100 if control.endswith("Threshold") else 1
-            number.setText(f"{entry['values'][control] * scale:.1f}")
+            decimals = 2 if (high - low) * scale <= 2 else 1
+            number.setText(f"{entry['values'][control] * scale:.{decimals}f}")
             # Room for the widest value, so the slider keeps its width while dragged
             number.ensurePolished()
             number.setFixedWidth(number.fontMetrics().horizontalAdvance("-0000.0"))
@@ -172,9 +175,9 @@ class FiltersDialog(QDialog):
             slider.setRange(0, STEPS)
             slider.setValue(round((entry["values"][control] - low) / (high - low) * STEPS))
 
-            def moved(position, control=control, low=low, high=high, number=number, scale=scale):
+            def moved(position, control=control, low=low, high=high, number=number, scale=scale, decimals=decimals):
                 value = round(low + (high - low) * position / STEPS, 3)
-                number.setText(f"{value * scale:.1f}")
+                number.setText(f"{value * scale:.{decimals}f}")
                 self.manager.set_filter_value(self.item_id, row, control, value)
 
             slider.valueChanged.connect(moved)
@@ -185,7 +188,10 @@ class FiltersDialog(QDialog):
         reset = QPushButton("Reset defaults")
         reset.clicked.connect(lambda: self.reset(row))
         form.addRow(reset)
-        self.settings.addWidget(panel)
+        scroll_area = QScrollArea()
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setWidget(panel)
+        self.settings.addWidget(scroll_area)
 
     def reset(self, row):
         chain = [dict(entry) for entry in self.chain]
