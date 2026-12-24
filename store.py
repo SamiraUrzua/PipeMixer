@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
-STORE_PATH = Path.home() / ".config" / "pipemixertest" / "store.json"
+STORE_PATH = Path.home() / ".config" / "PipeMixer" / "store.json"
 SAVE_DELAY_MILLISECONDS = 1000
 
 
