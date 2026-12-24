@@ -73,7 +73,6 @@ class DeviceWidget(DraggableFrame):
         self.volume_timer.setInterval(VOLUME_SEND_INTERVAL_MILLISECONDS)
         self.volume_timer.timeout.connect(self.send_volume)
         self.peak_meter = PeakMeter(pipewire_manager)
-        self.slider_row_span = 1
         self.level_grid.addWidget(self.volume_slider, 0, 0)
         self.level_grid.addWidget(self.peak_meter, 1, 0)
         self.level_grid.setRowMinimumHeight(2, 4)
@@ -170,11 +169,8 @@ class DeviceWidget(DraggableFrame):
         show_peaks = self.store.show_peaks and self.pipewire_manager.peaks is not None
         self.peak_meter.setVisible(show_peaks)
         self.peak_meter.set_target(peak_target if show_peaks else None)
-        slider_row_span = 1 if show_peaks else 3
-        if slider_row_span != self.slider_row_span:
-            self.slider_row_span = slider_row_span
-            self.level_grid.removeWidget(self.volume_slider)
-            self.level_grid.addWidget(self.volume_slider, 0, 0, slider_row_span, 1)
+        self.level_grid.removeWidget(self.volume_slider)
+        self.level_grid.addWidget(self.volume_slider, 0, 0, 1 if show_peaks else 3, 1)
         volume, muted = item["volume"], bool(item["muted"])
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
 

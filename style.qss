@@ -48,7 +48,7 @@ QPushButton[role="icon"]:hover { background: transparent; color: #ff6b6b; }
 #connectSourcesButton { color: #a3aaff; }
 #defaultButton:checked { background: #8b93ff; border-color: #8b93ff; color: #0f1116; }
 #defaultButton:checked:hover { background: #a3aaff; border-color: #a3aaff; }
-#muteButton { padding: 0; min-width: 40px; max-width: 40px; }
+#muteButton { padding: 0; min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; }
 #muteButton:checked { background: #d13438; border-color: #d13438; color: #ffffff; }
 #muteButton:checked:hover { background: #e0474b; border-color: #e0474b; }
 #filtersButton[active="true"] { background: #3d6fd9; border-color: #3d6fd9; color: #ffffff; }
