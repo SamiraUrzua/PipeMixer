@@ -15,6 +15,8 @@ class Store:
             "outputs": {},
             "connections": [],
             "window_size": None,
+            "filters_window_size": None,
+            "filters_meter_height": None,
             "show_peaks": True,
             "allow_volume_boost": True,
             "close_to_tray": True,

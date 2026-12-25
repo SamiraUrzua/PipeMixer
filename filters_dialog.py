@@ -64,7 +64,7 @@ class FiltersDialog(QDialog):
         item = manager.store.items[item_id]
         self.chain = item.setdefault("filters", [])
         self.setWindowTitle(f"Filters: {item['display_name']}")
-        self.resize(1100, 640)
+        self.resize(*(manager.store.data["filters_window_size"] or (1100, 640)))
 
         self.list = QListWidget()
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -124,9 +124,13 @@ class FiltersDialog(QDialog):
                                "QSplitter::handle { background: transparent; }")
         splitter.setStretchFactor(0, 1)  # Resizing the window changes the upper part
         splitter.setStretchFactor(1, 0)
-        splitter.setSizes([SETTINGS_PANE_HEIGHT, METER_PANE_HEIGHT])
+        meter_height = manager.store.data["filters_meter_height"] or METER_PANE_HEIGHT
+        upper_height = self.height() - meter_height - SECTION_GAP
+        splitter.setSizes([max(upper_height, 1), meter_height])
         layout = QVBoxLayout(self)
         layout.addWidget(splitter)
+        self.splitter = splitter
+        splitter.splitterMoved.connect(self.remember_meter_height)
 
         self.fill()
         self.list.currentRowChanged.connect(self.show_settings)
@@ -135,6 +139,16 @@ class FiltersDialog(QDialog):
         manager.changed.connect(self.update_meter)
         self.finished.connect(self.close_meter)
         self.update_meter()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # A maximized size is not saved, so the next window opens at the last normal size
+        if self.isVisible() and not (self.isMaximized() or self.isFullScreen()):
+            self.manager.store.set_setting("filters_window_size", [self.width(), self.height()])
+
+    def remember_meter_height(self):
+        # Saved on drag only, so a small window squeezing the pane does not overwrite the choice
+        self.manager.store.set_setting("filters_meter_height", self.splitter.sizes()[1])
 
     def fill_add_menu(self):
         self.add_menu.clear()
