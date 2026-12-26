@@ -1,85 +1,16 @@
 import ctypes, functools, hashlib, io, itertools, json, math, os, platform, shutil, subprocess, urllib.request, zipfile
 from pathlib import Path
 
+from filter_tables import BUILTINS, FILTERS, PACKAGES, PLUGINS, SWH_TITLES
 from store import CONFIG_DIRECTORY, write_file
 
-PLUGINS = {
-    "rnnoise": {
-        "file": "librnnoise_ladspa.so", "label": "noise_suppressor_mono", "ports": ("Input", "Output"),
-        "url": "https://github.com/werman/noise-suppression-for-voice/releases/download/v1.22/linux-rnnoise.zip",
-        "sha256": "df97df45a4ce81709ec20db75d3f771e4fcad33c5b863d1c29a87e9a49f186aa", "member": "linux-rnnoise/ladspa/librnnoise_ladspa.so",
-    },
-    "deepfilter": {
-        "file": "libdeep_filter_ladspa.so", "label": "deep_filter_mono", "ports": ("Audio In", "Audio Out"),
-        "url": "https://github.com/Rikorose/DeepFilterNet/releases/download/v0.5.6/"
-               "libdeep_filter_ladspa-0.5.6-x86_64-unknown-linux-gnu.so",
-        "sha256": "2ca3205c2911d389604a826a240e745597d50252b5cab81c8248252b335e2236", "member": None,
-    },
-}
-BUILTINS = {
-    "gain": {"label": "linear"},
-    "highpass": {"label": "bq_highpass"},
-    "lowpass": {"label": "bq_lowpass"},
-    "bandpass": {"label": "bq_bandpass"},
-    "lowshelf": {"label": "bq_lowshelf"},
-    "highshelf": {"label": "bq_highshelf"},
-    "peaking": {"label": "bq_peaking"},
-    "notch": {"label": "bq_notch"},
-    "noisegate": {"label": "noisegate", "version_dependent": True},
-    "delay": {"label": "delay", "config": {"max-delay": 1}},
-    "dcblock": {"label": "dcblock", "ports": ("In 1", "Out 1"), "version_dependent": True},
-    "zeroramp": {"label": "zeroramp", "version_dependent": True},
-    "clamp": {"label": "clamp"},
-}
 SWH_FILE_PATTERN = "*_[0-9][0-9][0-9][0-9].so"
-PACKAGES = {
-    "rnnoise": ("RNNoise", "Light noise suppression for voice. GPL-3.0, installed for your user only.",
-                ("rnnoise",)),
-    "deepfilter": ("DeepFilterNet", "Stronger noise suppression that uses more CPU. 53 MB, MIT or Apache-2.0, "
-                   "installed for your user only.", ("deepfilter",)),
-    "swh": ("SWH plugins", "A large collection of effects: dynamics, EQ, reverb, delay, distortion and more. "
-            "GPL, installed for all users, asks for your password.",
-            ("swh_gate", "swh_sc4m", "swh_fastLookaheadLimiter", "swh_mbeq", "swh_singlePara", "swh_gverb",
-             "swh_pitchScale")),
-}
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
 CONFIGS = CONFIG_DIRECTORY / "filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
 CAPTURE_NAME_PREFIX = "pipemixer_capture_"
 FILTERED_NAME_PREFIX = "pipemixer_filter_"
 SOUND_NAME_PREFIX = "pipemixer_sound_"
-
-FILTERS = {
-    "rnnoise": ("Noise suppression (RNNoise)", [("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
-    "deepfilter": ("Noise suppression (DeepFilterNet)", [
-        ("Attenuation Limit (dB)", "Max reduction (dB)", 0, 100, 60)]),
-    "gain": ("Gain (PipeWire)", [("Mult", "Gain (dB)", -60, 30, 0)]),
-    "highpass": ("High-pass (PipeWire)", [
-        ("Freq", "Cutoff (Hz)", 20, 500, 80), ("Q", "Q", 0.1, 10, 0.71)]),
-    "lowpass": ("Low-pass (PipeWire)", [
-        ("Freq", "Cutoff (Hz)", 1000, 20000, 12000), ("Q", "Q", 0.1, 10, 0.71)]),
-    "bandpass": ("Band-pass (PipeWire)", [
-        ("Freq", "Center (Hz)", 100, 8000, 1000), ("Q", "Q", 0.1, 10, 0.71)]),
-    "lowshelf": ("Low shelf (PipeWire)", [
-        ("Freq", "Frequency (Hz)", 20, 1000, 150), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 0.71)]),
-    "highshelf": ("High shelf (PipeWire)", [
-        ("Freq", "Frequency (Hz)", 1000, 16000, 6000), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 0.71)]),
-    "peaking": ("Peaking EQ (PipeWire)", [
-        ("Freq", "Center (Hz)", 20, 20000, 1000), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 1)]),
-    "notch": ("Notch (PipeWire)", [
-        ("Freq", "Center (Hz)", 20, 16000, 50), ("Q", "Q", 1, 50, 10)]),
-    "delay": ("Delay (PipeWire)", [("Delay (s)", "Delay (ms)", 0, 1, 0.1)]),
-    "dcblock": ("DC blocker (PipeWire)", [("R", "Bass kept (R)", 0.9, 0.999, 0.995)]),
-    "zeroramp": ("Click smoothing (PipeWire)", [
-        ("Gap (s)", "Shortest silence (ms)", 0.0001, 0.02, 0.000666),
-        ("Duration (s)", "Fade (ms)", 0.0001, 0.02, 0.000666)]),
-    "clamp": ("Hard clip (PipeWire)", [
-        ("Min", "Negative limit", -1, 0, -0.9), ("Max", "Positive limit", 0, 1, 0.9)]),
-    "noisegate": ("Noise gate (PipeWire)", [
-        ("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04), ("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
-        ("Attack (s)", "Attack (ms)", 0, 0.5, 0.005), ("Hold (s)", "Hold (ms)", 0, 1, 0.05),
-        ("Release (s)", "Release (ms)", 0, 1, 0.01)]),
-}
 
 
 class PortRangeHint(ctypes.Structure):
@@ -167,12 +98,15 @@ def load_swh_plugins():
 
             if not audio_inputs or not audio_outputs:
                 continue
-            plugin = {"file": filename, "label": label, "ports": (audio_inputs[0], audio_outputs[0])}
+            original_name = descriptor.name.decode(errors="replace")
+            plugin = {"file": filename, "label": label, "ports": (audio_inputs[0], audio_outputs[0]),
+                      "original_name": original_name}
             if len(audio_inputs) > 1:
                 plugin["stereo_inputs"] = tuple(audio_inputs)
             if len(audio_outputs) > 1:
                 plugin["stereo_outputs"] = tuple(audio_outputs)
-            discovered.append((descriptor.name.decode(errors="replace"), f"swh_{label}", plugin, controls))
+            title = SWH_TITLES.get(label, original_name)
+            discovered.append((title, f"swh_{label}", plugin, controls))
 
     for title, kind, plugin, controls in sorted(discovered, key=lambda item: item[0].lower()):
         PLUGINS[kind] = plugin

@@ -90,7 +90,9 @@ class ManageFiltersDialog(QDialog):
         for row in range(self.filter_list.count()):
             list_item = self.filter_list.item(row)
             title = list_item.text()
-            list_item.setHidden(search_text not in title.casefold() or not title.endswith(source_suffix))
+            plugin = filters.PLUGINS.get(list_item.data(Qt.ItemDataRole.UserRole), {})
+            searchable_names = f"{title}\n{plugin.get('original_name', '')}".casefold()
+            list_item.setHidden(search_text not in searchable_names or not title.endswith(source_suffix))
 
     def save_choice(self, list_item):
         enabled_kinds = set(self.manager.store.data["enabled_filters"])
