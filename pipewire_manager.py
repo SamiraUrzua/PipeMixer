@@ -1,6 +1,9 @@
 import configparser
+import copy
 import json
+import queue
 import subprocess
+import threading
 import uuid
 from pathlib import Path
 
@@ -20,6 +23,7 @@ REFRESH_DELAY_MILLISECONDS = 20
 PULSE_UPDATE_DELAY_MILLISECONDS = 20
 FILTER_SAVE_DELAY_MILLISECONDS = 500
 RECONNECT_DELAY_MILLISECONDS = 1000
+WORKER_CLOSE_TIMEOUT_SECONDS = 10
 FALLBACK_ICONS_BY_MEDIA_CLASS = {
     "Audio/Source": "audio-input-microphone",
     "Audio/Source/Virtual": "audio-input-microphone",
@@ -31,6 +35,8 @@ FALLBACK_ICONS_BY_MEDIA_CLASS = {
 class PipewireManager(QObject):
     changed = Signal()
     problem = Signal(str)
+    filters_failed = Signal(str, str)
+    task_finished = Signal(object, object)
     pulse_changed = Signal()
     disconnected = Signal()
 
@@ -49,6 +55,7 @@ class PipewireManager(QObject):
         self.default_node_names = {}
         self.sink_ports = {}
         self.unsaved_filter_item_ids = set()
+        self.applying_filters = {}
         self.reported_waiting = False
 
         self.reconcile_timer = self.create_timer(RECONCILE_DELAY_MILLISECONDS, self.reconcile)
@@ -59,6 +66,11 @@ class PipewireManager(QObject):
 
         self.pulse_changed.connect(self.pulse_timer.start, Qt.ConnectionType.QueuedConnection)
         self.disconnected.connect(self.handle_disconnected, Qt.ConnectionType.QueuedConnection)
+        self.task_finished.connect(self.finish_task, Qt.ConnectionType.QueuedConnection)
+
+        self.tasks = queue.Queue()
+        self.worker = threading.Thread(target=self.run_tasks, daemon=True)
+        self.worker.start()
 
     def create_timer(self, delay_milliseconds, handler):
         timer = QTimer(self)
@@ -66,6 +78,23 @@ class PipewireManager(QObject):
         timer.setInterval(delay_milliseconds)
         timer.timeout.connect(handler)
         return timer
+
+    def run_in_background(self, task, on_finished):
+        self.tasks.put((task, on_finished))
+
+    def run_tasks(self):
+        while (queued_task := self.tasks.get()) is not None:
+            task, on_finished = queued_task
+            error = None
+            try:
+                task()
+            except Exception as task_error:
+                error = task_error
+            self.task_finished.emit(on_finished, error)
+
+    def finish_task(self, on_finished, error):
+        if self.worker.is_alive():
+            on_finished(error)
 
     def connect_to_pipewire(self):
         try:
@@ -95,10 +124,7 @@ class PipewireManager(QObject):
         for item_id, item in self.store.sources.items():
             if item.pop("apply_to_all", False) and self.has_active_filters(item_id):
                 self.store.save_later()
-                try:
-                    self.apply_filters(item_id)
-                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                    self.problem.emit(str(getattr(error, "stderr", None) or error))
+                self.update_filter_service(item_id, item["display_name"], item["filters"])
 
     def handle_disconnected(self):
         for cache in (self.nodes, self.ports, self.links, self.running_node_ids, self.default_node_names, self.sink_ports):
@@ -259,23 +285,54 @@ class PipewireManager(QObject):
                 self.pulse.set_mute(self.pulse_index(node_id), muted)
         self.refresh_ui()
 
-    def apply_filters(self, item_id):
-        item = self.store.items[item_id]
-        filters.apply(item_id, item["display_name"], item.get("filters", []))
-
     def set_filters(self, item_id, chain):
         item = self.store.items[item_id]
         previous_chain = item.get("filters", [])
         item["filters"] = chain
-        try:
-            self.apply_filters(item_id)
-        except Exception:
-            item["filters"] = previous_chain
-            raise
-        finally:
-            self.store.save_later()
+        if chain and not previous_chain:
+            item["filters_open"] = True
+        self.store.save_later()
+        self.reconcile_timer.start()
+        self.refresh_ui()
+        self.update_filter_service(item_id, item["display_name"], previous_chain)
+
+    def needs_filter_restart(self, item_id, applied_chain):
+        current_chain = self.store.sources.get(item_id, {}).get("filters", [])
+        current_filters, applied_filters = (
+            [(entry["id"], entry["type"], entry["enabled"]) for entry in chain]
+            for chain in (current_chain, applied_chain)
+        )
+        return current_filters != applied_filters
+
+    def update_filter_service(self, item_id, display_name, previous_chain):
+        if item_id in self.applying_filters:
+            return
+
+        chain = copy.deepcopy(self.store.sources.get(item_id, {}).get("filters", []))
+        self.applying_filters[item_id] = chain
+
+        def finish(error):
+            del self.applying_filters[item_id]
+            item = self.store.sources.get(item_id)
+            if self.needs_filter_restart(item_id, chain):
+                self.update_filter_service(item_id, display_name, chain if error is None else previous_chain)
+            elif error is None:
+                self.unsaved_filter_item_ids.add(item_id)
+                self.filter_save_timer.start()
+            else:
+                details = str(getattr(error, "stderr", None) or error)
+                if item is None:
+                    filters.config_path(item_id).unlink(missing_ok=True)
+                    self.problem.emit(f"Could not stop the filters of {display_name}: {details}")
+                else:
+                    item["filters"] = previous_chain
+                    self.store.save_later()
+                    self.filters_failed.emit(item_id, details)
+                    self.problem.emit(details)
             self.reconcile_timer.start()
             self.refresh_ui()
+
+        self.run_in_background(lambda: filters.apply(item_id, display_name, chain), finish)
 
     def set_filter_value(self, item_id, row, control, value):
         chain = self.store.items[item_id]["filters"]
@@ -421,14 +478,9 @@ class PipewireManager(QObject):
             for node_id in self.nodes_for_item(item_id):
                 self.pipewire.destroy_object(node_id)
 
-        if item.get("filters"):
-            try:
-                filters.apply(item_id, item["display_name"], [])
-            except (OSError, subprocess.SubprocessError) as error:
-                filters.config_path(item_id).unlink(missing_ok=True)
-                details = getattr(error, "stderr", None) or error
-                self.problem.emit(f"Could not stop the filters of {item['display_name']}: {details}")
         self.store.remove_item(item_id)
+        if item.get("filters"):
+            self.update_filter_service(item_id, item["display_name"], [])
         self.refresh_ui()
 
     def rename_item(self, item_id, display_name):
@@ -524,6 +576,14 @@ class PipewireManager(QObject):
 
     def handle_node_added(self, node_id, properties):
         self.nodes[node_id] = properties
+        for item_id, item in self.store.sources.items():
+            if properties.get("node.name") == filters.capture_name(item_id):
+                enabled_entries = [entry for entry in item.get("filters", []) if entry["enabled"]]
+                for position, entry in enumerate(enabled_entries):
+                    for control, value in entry["values"].items():
+                        self.pipewire.set_filter_control(
+                            node_id, f"f{position}:{control}", filters.control_value(control, value)
+                        )
         self.pulse_timer.start()
         self.reconcile_timer.start()
         self.refresh_ui()
@@ -562,6 +622,17 @@ class PipewireManager(QObject):
         self.refresh_timer.stop()
         self.reconnect_timer.stop()
         self.filter_save_timer.stop()
+        self.tasks.put(None)
+        self.worker.join(WORKER_CLOSE_TIMEOUT_SECONDS)
+        for item_id, applied_chain in self.applying_filters.items():
+            if self.needs_filter_restart(item_id, applied_chain) and not self.worker.is_alive():
+                item = self.store.sources.get(item_id, {})
+                try:
+                    filters.apply(item_id, item.get("display_name", ""), item.get("filters", []))
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    print(f"Could not update the filters: {error}")
+        self.unsaved_filter_item_ids.update(self.applying_filters)
+        self.applying_filters.clear()
         self.save_filter_configurations()
         self.store.save()
         AudioTap.close_all()

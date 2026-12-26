@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu
 
 import filters
 from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
-from filters_dialog import FiltersDialog, apply_filter_chain
+from filters_dialog import FiltersDialog
 from peak_meter import PeakMeter
 
 MAXIMUM_VOLUME_PERCENT = 150
@@ -300,9 +300,8 @@ class DeviceWidget(DraggableFrame):
             self.change_filters(reordered_chain)
 
     def change_filters(self, chain):
-        if not apply_filter_chain(self.window(), self.pipewire_manager, self.item_id, chain):
-            self.shown_rows = None
-            self.refresh()
+        self.shown_rows = None
+        self.pipewire_manager.set_filters(self.item_id, chain)
 
     def queue_volume(self, percent):
         self.volume_label.setText(f"{percent}%")

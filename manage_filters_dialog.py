@@ -1,7 +1,5 @@
-import subprocess
-
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
 
 import filters
@@ -11,6 +9,7 @@ class ManageFiltersDialog(QDialog):
     def __init__(self, manager, parent=None):
         super().__init__(parent)
         self.manager = manager
+        self.busy = False
         self.setWindowTitle("Manage filters")
         self.resize(560, 620)
 
@@ -113,27 +112,32 @@ class ManageFiltersDialog(QDialog):
             if QMessageBox.question(self, "Uninstall", message) != QMessageBox.StandardButton.Yes:
                 return
 
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        failure = None
-        try:
-            if installing:
-                filters.download_plugin(package_kind)
+        self.busy = True
+        for _, action_button in self.package_widgets.values():
+            action_button.setEnabled(False)
+        self.package_widgets[package_kind][1].setText("Installing\u2026" if installing else "Uninstalling\u2026")
+
+        def finish(error):
+            self.busy = False
+            for _, action_button in self.package_widgets.values():
+                action_button.setEnabled(True)
+            if error is not None:
+                for item_id, chain in previous_chains.items():
+                    self.manager.set_filters(item_id, chain)
+            elif installing:
                 enabled_kinds = set(self.manager.store.data["enabled_filters"]) | set(familiar_kinds)
                 self.manager.store.set_setting("enabled_filters", sorted(enabled_kinds))
-            else:
-                for item_id, chain in previous_chains.items():
-                    remaining_chain = [entry for entry in chain if entry["type"] not in removed_kinds]
-                    self.manager.set_filters(item_id, remaining_chain)
-                filters.uninstall_plugin(package_kind)
-        except Exception as error:
-            failure = str(getattr(error, "stderr", None) or error)
-            for item_id, chain in previous_chains.items():
-                try:
-                    self.manager.set_filters(item_id, chain)
-                except (OSError, RuntimeError, subprocess.SubprocessError) as restore_error:
-                    failure += f"\nCould not restore filters: {restore_error}"
-        finally:
-            QApplication.restoreOverrideCursor()
-        self.refresh()
-        if failure:
-            QMessageBox.warning(self, "Install failed" if installing else "Uninstall failed", failure)
+            self.refresh()
+            if error is not None:
+                details = str(getattr(error, "stderr", None) or error)
+                QMessageBox.warning(self, "Install failed" if installing else "Uninstall failed", details)
+
+        for item_id, chain in previous_chains.items():
+            remaining_chain = [entry for entry in chain if entry["type"] not in removed_kinds]
+            self.manager.set_filters(item_id, remaining_chain)
+        change_plugin = filters.download_plugin if installing else filters.uninstall_plugin
+        self.manager.run_in_background(lambda: change_plugin(package_kind), finish)
+
+    def reject(self):
+        if not self.busy:
+            super().reject()

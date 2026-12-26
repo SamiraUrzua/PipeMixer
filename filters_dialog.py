@@ -1,4 +1,3 @@
-import subprocess
 import uuid
 
 from PySide6.QtCore import QSignalBlocker, Qt
@@ -16,18 +15,6 @@ FILTER_LIST_WIDTH = 320
 NUMBER_FIELD_WIDTH = 110
 METER_PANE_HEIGHT = 260
 SECTION_GAP = 8
-
-
-def apply_filter_chain(parent, manager, item_id, chain):
-    item = manager.store.items[item_id]
-    if chain and not item.get("filters"):
-        item["filters_open"] = True
-    try:
-        manager.set_filters(item_id, chain)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-        QMessageBox.warning(parent, "Filters", str(getattr(error, "stderr", None) or error))
-        return False
-    return True
 
 
 class FiltersDialog(QDialog):
@@ -125,6 +112,7 @@ class FiltersDialog(QDialog):
         self.filter_list.itemChanged.connect(self.toggle_filter)
         self.filter_list.model().rowsMoved.connect(self.reorder_filters, Qt.ConnectionType.QueuedConnection)
         manager.changed.connect(self.update_meter)
+        manager.filters_failed.connect(self.show_failure)
         self.finished.connect(self.close_meter)
         self.update_meter()
 
@@ -165,8 +153,8 @@ class FiltersDialog(QDialog):
         self.show_settings(self.filter_list.currentRow())
 
     def change_chain(self, new_chain, selected_row=0):
-        apply_filter_chain(self, self.manager, self.item_id, new_chain)
-        self.chain = self.manager.store.items[self.item_id]["filters"]
+        self.manager.set_filters(self.item_id, new_chain)
+        self.chain = new_chain
         self.fill(selected_row)
         self.update_meter()
 
@@ -289,7 +277,13 @@ class FiltersDialog(QDialog):
         self.meter.set_target(target)
         self.spectrum.set_target(target)
 
+    def show_failure(self, item_id, message):
+        if item_id == self.item_id:
+            self.update_meter()
+            QMessageBox.warning(self, "Filters", message)
+
     def close_meter(self):
         self.manager.changed.disconnect(self.update_meter)
+        self.manager.filters_failed.disconnect(self.show_failure)
         self.meter.set_target(None)
         self.spectrum.set_target(None)
