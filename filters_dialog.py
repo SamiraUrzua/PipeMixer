@@ -2,31 +2,28 @@ import subprocess
 import uuid
 
 from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
-                               QListWidget, QListWidgetItem, QCheckBox, QMenu, QMessageBox, QPushButton,
-                               QScrollArea, QSlider, QSplitter, QVBoxLayout, QWidget, QLabel)
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSlider,
+                               QSplitter, QVBoxLayout, QWidget)
 
 import filters
 from manage_filters_dialog import ManageFiltersDialog
-from peak_meter import FILTERED, PeakMeter
+from peak_meter import PeakMeter
 from spectrum_analyzer import SpectrumAnalyzer
 
 STEPS = 1000
 FILTER_LIST_WIDTH = 320
 NUMBER_FIELD_WIDTH = 110
-SETTINGS_PANE_HEIGHT = 380
 METER_PANE_HEIGHT = 260
-MINIMUM_SPECTRUM_HEIGHT = 120
 SECTION_GAP = 8
-QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum size", not exposed by PySide6.QtWidgets
 
 
-def apply_filter_chain(parent, manager, item_id, chain, apply_to_all=None):
+def apply_filter_chain(parent, manager, item_id, chain):
     item = manager.store.items[item_id]
     if chain and not item.get("filters"):
         item["filters_open"] = True
     try:
-        manager.set_filters(item_id, chain, apply_to_all)
+        manager.set_filters(item_id, chain)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         QMessageBox.warning(parent, "Filters", str(getattr(error, "stderr", None) or error))
         return False
@@ -67,76 +64,66 @@ class FiltersDialog(QDialog):
         self.setWindowTitle(f"Filters: {item['display_name']}")
         self.resize(*(manager.store.data["filters_window_size"] or (1100, 640)))
 
-        self.list = QListWidget()
-        self.list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        add, remove = QPushButton("+ Add"), QPushButton("Remove")
-        add.setProperty("role", "primary")
+        self.filter_list = QListWidget()
+        self.filter_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        add_button, remove_button = QPushButton("+ Add"), QPushButton("Remove")
+        add_button.setProperty("role", "primary")
         self.add_menu = QMenu(self)
         self.fill_add_menu()
-        add.setMenu(self.add_menu)
-        remove.clicked.connect(self.remove)
-        buttons = QHBoxLayout()
-        buttons.addWidget(add)
-        buttons.addWidget(remove)
-        manage = QPushButton("Manage filters\u2026")
-        manage.clicked.connect(self.manage_filters)
-        for button in (add, remove, manage):
+        add_button.setMenu(self.add_menu)
+        remove_button.clicked.connect(self.remove_filter)
+        list_buttons = QHBoxLayout()
+        list_buttons.addWidget(add_button)
+        list_buttons.addWidget(remove_button)
+        manage_button = QPushButton("Manage filters\u2026")
+        manage_button.clicked.connect(self.manage_filters)
+        for button in (add_button, remove_button, manage_button):
             button.setAutoDefault(False)
         list_panel = QWidget()
         list_panel.setFixedWidth(FILTER_LIST_WIDTH)
-        left = QVBoxLayout(list_panel)
-        left.setContentsMargins(0, 0, 0, 0)
-        left.addWidget(self.list)
-        left.addLayout(buttons)
-        left.addWidget(manage)
+        list_layout = QVBoxLayout(list_panel)
+        list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.addWidget(self.filter_list)
+        list_layout.addLayout(list_buttons)
+        list_layout.addWidget(manage_button)
 
-        self.settings = QVBoxLayout()
-        columns = QHBoxLayout()
-        columns.addWidget(list_panel)
-        columns.addLayout(self.settings, 1)
+        self.settings_layout = QVBoxLayout()
         settings_pane = QFrame()
         settings_pane.setObjectName("section")
-        upper = QVBoxLayout(settings_pane)
-        upper.addLayout(columns)
-        if filters.supported():
-            scope = QCheckBox("Apply to all apps using this mic")
-            scope.setChecked(item.get("apply_to_all", False))
-            scope.clicked.connect(lambda checked: self.change(self.chain, self.list.currentRow(), checked))
-            left.addWidget(scope)
+        settings_pane_layout = QHBoxLayout(settings_pane)
+        settings_pane_layout.addWidget(list_panel)
+        settings_pane_layout.addLayout(self.settings_layout, 1)
+
         meter_pane = QFrame()
         meter_pane.setObjectName("section")
-        lower = QVBoxLayout(meter_pane)
+        meter_layout = QVBoxLayout(meter_pane)
         self.meter_label = QLabel()
-        lower.addWidget(self.meter_label)
         self.meter = PeakMeter(manager)
-        lower.addWidget(self.meter)
         self.spectrum = SpectrumAnalyzer(manager)
-        # The analyzer has a fixed height by default; here it follows the divider
-        self.spectrum.setMinimumHeight(MINIMUM_SPECTRUM_HEIGHT)
-        self.spectrum.setMaximumHeight(QWIDGETSIZE_MAX)
-        lower.addWidget(self.spectrum, 1)
+        meter_layout.addWidget(self.meter_label)
+        meter_layout.addWidget(self.meter)
+        meter_layout.addWidget(self.spectrum, 1)
 
-        splitter = QSplitter(Qt.Orientation.Vertical)
-        splitter.addWidget(settings_pane)
-        splitter.addWidget(meter_pane)
-        splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(SECTION_GAP)  # The gap between the sections is what you drag
-        splitter.setStyleSheet("QFrame#section { border: 1px solid palette(mid); border-radius: 6px; }"
-                               "QSplitter::handle { background: transparent; }")
-        splitter.setStretchFactor(0, 1)  # Resizing the window changes the upper part
-        splitter.setStretchFactor(1, 0)
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.addWidget(settings_pane)
+        self.splitter.addWidget(meter_pane)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(SECTION_GAP)  # The gap between the sections is what you drag
+        self.splitter.setStyleSheet("QFrame#section { border: 1px solid palette(mid); border-radius: 6px; }"
+                                    "QSplitter::handle { background: transparent; }")
+        self.splitter.setStretchFactor(0, 1)  # Resizing the window changes the upper part
+        self.splitter.setStretchFactor(1, 0)
         meter_height = manager.store.data["filters_meter_height"] or METER_PANE_HEIGHT
         upper_height = self.height() - meter_height - SECTION_GAP
-        splitter.setSizes([max(upper_height, 1), meter_height])
+        self.splitter.setSizes([max(upper_height, 1), meter_height])
+        self.splitter.splitterMoved.connect(self.remember_meter_height)
         layout = QVBoxLayout(self)
-        layout.addWidget(splitter)
-        self.splitter = splitter
-        splitter.splitterMoved.connect(self.remember_meter_height)
+        layout.addWidget(self.splitter)
 
         self.fill()
-        self.list.currentRowChanged.connect(self.show_settings)
-        self.list.itemChanged.connect(self.toggle)
-        self.list.model().rowsMoved.connect(self.reorder, Qt.ConnectionType.QueuedConnection)
+        self.filter_list.currentRowChanged.connect(self.show_settings)
+        self.filter_list.itemChanged.connect(self.toggle_filter)
+        self.filter_list.model().rowsMoved.connect(self.reorder_filters, Qt.ConnectionType.QueuedConnection)
         manager.changed.connect(self.update_meter)
         self.finished.connect(self.close_meter)
         self.update_meter()
@@ -158,57 +145,69 @@ class FiltersDialog(QDialog):
             installed = kind not in filters.PLUGINS or filters.plugin_path(kind) is not None
             usable = kind != "noisegate" or filters.gate_available()
             if kind in enabled_kinds and installed and usable:
-                self.add_menu.addAction(title, lambda kind=kind: self.add(kind))
+                self.add_menu.addAction(title, lambda kind=kind: self.add_filter(kind))
 
     def manage_filters(self):
         ManageFiltersDialog(self.manager, self).exec()
         self.fill_add_menu()
 
-    def fill(self, row=0):
-        self.list.blockSignals(True)
-        self.list.clear()
-        for entry in self.chain:
-            item = QListWidgetItem("\u2630  " + filters.FILTERS[entry["type"]][0])
-            item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if entry["enabled"] else Qt.CheckState.Unchecked)
-            self.list.addItem(item)
-        self.list.blockSignals(False)
-        self.list.setCurrentRow(min(row, len(self.chain) - 1))
-        self.show_settings(self.list.currentRow())
+    def fill(self, selected_row=0):
+        with QSignalBlocker(self.filter_list):
+            self.filter_list.clear()
+            for entry in self.chain:
+                title, _ = filters.filter_definition(entry["type"])
+                list_item = QListWidgetItem(f"\u2630  {title}")
+                list_item.setData(Qt.ItemDataRole.UserRole, entry["id"])
+                list_item.setFlags(list_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                list_item.setCheckState(Qt.CheckState.Checked if entry["enabled"] else Qt.CheckState.Unchecked)
+                self.filter_list.addItem(list_item)
+            self.filter_list.setCurrentRow(min(selected_row, len(self.chain) - 1))
+        self.show_settings(self.filter_list.currentRow())
 
-    def change(self, new_chain, row=0, apply_to_all=None):
-        apply_filter_chain(self, self.manager, self.item_id, new_chain, apply_to_all)
+    def change_chain(self, new_chain, selected_row=0):
+        apply_filter_chain(self, self.manager, self.item_id, new_chain)
         self.chain = self.manager.store.items[self.item_id]["filters"]
-        self.fill(row)
+        self.fill(selected_row)
         self.update_meter()
 
-    def add(self, kind):
+    def add_filter(self, kind):
         values = {control: default for control, _, _, _, default in filters.FILTERS[kind][1]}
-        self.change([*self.chain, {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}], len(self.chain))
+        entry = {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}
+        self.change_chain([*self.chain, entry], len(self.chain))
 
-    def remove(self):
-        row = self.list.currentRow()
+    def remove_filter(self):
+        row = self.filter_list.currentRow()
         if row >= 0:
-            self.change(self.chain[:row] + self.chain[row + 1:], row)
+            self.change_chain(self.chain[:row] + self.chain[row + 1:], row)
 
-    def toggle(self, item):
-        row = self.list.row(item)
+    def toggle_filter(self, list_item):
+        row = self.filter_list.row(list_item)
         chain = [dict(entry) for entry in self.chain]
-        chain[row]["enabled"] = item.checkState() == Qt.CheckState.Checked
-        self.change(chain, row)
+        chain[row]["enabled"] = list_item.checkState() == Qt.CheckState.Checked
+        self.change_chain(chain, row)
 
-    def reorder(self):
-        self.change([self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())])
+    def reorder_filters(self):
+        entries_by_id = {entry["id"]: entry for entry in self.chain}
+        ordered_ids = [
+            self.filter_list.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.filter_list.count())
+        ]
+        self.change_chain([entries_by_id[entry_id] for entry_id in ordered_ids], self.filter_list.currentRow())
 
     def show_settings(self, row):
-        while self.settings.count():
-            widget = self.settings.takeAt(0).widget()
-            widget.hide()
-            widget.deleteLater()
+        while self.settings_layout.count():
+            previous_panel = self.settings_layout.takeAt(0).widget()
+            previous_panel.hide()
+            previous_panel.deleteLater()
         if row < 0:
             return
+
         entry = self.chain[row]
+        if entry["type"] not in filters.FILTERS:
+            missing_label = QLabel("The plugin of this filter is not installed.")
+            missing_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.settings_layout.addWidget(missing_label)
+            return
+
         panel = QWidget()
         form = QFormLayout(panel)
         for control, label, low, high, default in filters.FILTERS[entry["type"]][1]:
@@ -232,14 +231,15 @@ class FiltersDialog(QDialog):
             else:
                 decimals = 0
 
+            current_value = entry["values"].get(control, default)
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(0, STEPS)
-            slider.setValue(round((entry["values"][control] - low) / (high - low) * STEPS))
+            slider.setValue(round((current_value - low) / (high - low) * STEPS))
             number_field = QDoubleSpinBox()
             number_field.setDecimals(decimals)
             number_field.setRange(low * scale, high * scale)
             number_field.setSingleStep(10 ** -decimals)
-            number_field.setValue(entry["values"][control] * scale)
+            number_field.setValue(current_value * scale)
             number_field.setKeyboardTracking(False)
             number_field.setFixedWidth(NUMBER_FIELD_WIDTH)
             number_field.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -255,42 +255,39 @@ class FiltersDialog(QDialog):
 
             slider.valueChanged.connect(slider_moved)
             number_field.valueChanged.connect(number_changed)
-            line = QHBoxLayout()
-            line.addWidget(number_field)
-            line.addWidget(slider, 1)
-            form.addRow(label, line)
-        reset = QPushButton("Reset defaults")
-        reset.setAutoDefault(False)
-        reset.clicked.connect(lambda: self.reset(row))
-        form.addRow(reset)
+            control_row = QHBoxLayout()
+            control_row.addWidget(number_field)
+            control_row.addWidget(slider, 1)
+            form.addRow(label, control_row)
+        reset_button = QPushButton("Reset defaults")
+        reset_button.setAutoDefault(False)
+        reset_button.clicked.connect(lambda: self.reset_filter(row))
+        form.addRow(reset_button)
         scroll_area = QScrollArea()
         scroll_area.setWidgetResizable(True)
         scroll_area.setWidget(panel)
-        self.settings.addWidget(scroll_area)
+        self.settings_layout.addWidget(scroll_area)
 
-    def reset(self, row):
+    def reset_filter(self, row):
         chain = [dict(entry) for entry in self.chain]
-        chain[row]["values"] = {c: d for c, _, _, _, d in filters.FILTERS[chain[row]["type"]][1]}
-        self.change(chain, row)
+        chain[row]["values"] = {
+            control: default for control, _, _, _, default in filters.FILTERS[chain[row]["type"]][1]
+        }
+        self.change_chain(chain, row)
 
     def update_meter(self):
-        if self.item_id in self.manager.store.items:
-            item = self.manager.store.items[self.item_id]
-            if item["filters"] is not self.chain:
-                self.chain = item["filters"]
-                self.fill(max(self.list.currentRow(), 0))
-            filtered = any(entry["enabled"] for entry in self.chain)
-            self.meter_label.setText("Filtered level" if filtered else "Mic level")
-            target = None
-            if filtered:
-                if self.manager.source_nodes(self.item_id):
-                    target = (FILTERED, self.item_id)
-            else:
-                nodes = self.manager.nodes_for_item(self.item_id)
-                if nodes:
-                    target = (nodes[0], self.manager.nodes[nodes[0]]["node.name"], None, False)
-            self.meter.set_target(target)
-            self.spectrum.set_target(target)
+        item = self.manager.store.items.get(self.item_id)
+        if item is None:
+            self.reject()
+            return
+
+        if item["filters"] is not self.chain:
+            self.chain = item["filters"]
+            self.fill(max(self.filter_list.currentRow(), 0))
+        self.meter_label.setText("Filtered level" if self.manager.has_active_filters(self.item_id) else "Mic level")
+        target = self.manager.meter_target(self.item_id)
+        self.meter.set_target(target)
+        self.spectrum.set_target(target)
 
     def close_meter(self):
         self.manager.changed.disconnect(self.update_meter)

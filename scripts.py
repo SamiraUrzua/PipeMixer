@@ -1,9 +1,11 @@
 """Scripts: ordered actions, run by a hotkey or by hand."""
 from PySide6.QtCore import QObject, QTimer, Signal
 
+MAXIMUM_VOLUME = 1.5
 
-def find_filter(item, filter_id):
-    return next((e for e in item.get("filters", []) if e.get("id") == filter_id), None)
+
+def find_filter(chain, filter_id):
+    return next((entry for entry in chain if entry.get("id") == filter_id), None)
 
 
 def switched(mode, current):
@@ -19,44 +21,48 @@ class ScriptRunner(QObject):
         self.timers = {}
 
     def run(self, script_id):
-        script = next((s for s in self.manager.store.data["scripts"] if s["id"] == script_id), None)
-        if script is None:
-            return
-        if script_id in self.timers:  # pressing again restarts the script
-            self.timers.pop(script_id).stop()
-        self.step(script_id, [dict(a) for a in script["actions"]])
+        for script in self.manager.store.data["scripts"]:
+            if script["id"] == script_id:
+                self.run_actions(script_id, [dict(action) for action in script["actions"]])
+                break
 
-    def step(self, script_id, actions):
+    def run_actions(self, script_id, actions):
+        if script_id in self.timers:  # pressing again restarts the script
+            previous_timer = self.timers.pop(script_id)
+            previous_timer.stop()
+            previous_timer.deleteLater()
+
         while actions:
             action = actions.pop(0)
             if action["type"] == "delay":
                 timer = self.timers[script_id] = QTimer(self)
                 timer.setSingleShot(True)
-                timer.timeout.connect(lambda: self.step(script_id, actions))
+                timer.timeout.connect(lambda: self.run_actions(script_id, actions))
                 timer.start(round(action["value"] * 1000))
                 return
             try:
                 if action["type"] == "filter":
                     # Neighbouring filter steps on one device restart its service only once
-                    batch = [action]
+                    filter_actions = [action]
                     while actions and actions[0]["type"] == "filter" and actions[0]["item"] == action["item"]:
-                        batch.append(actions.pop(0))
-                    self.set_filters(action["item"], batch)
+                        filter_actions.append(actions.pop(0))
+                    self.switch_filters(action["item"], filter_actions)
                 else:
                     self.perform(action)
             except Exception as error:
                 self.failed.emit(str(getattr(error, "stderr", None) or error))
 
-    def set_filters(self, item_id, batch):
+    def switch_filters(self, item_id, filter_actions):
         item = self.manager.store.items.get(item_id)
         if item is None:
             return
-        chain = [dict(e) for e in item.get("filters", [])]
-        for action in batch:
-            entry = find_filter({"filters": chain}, action["filter"])
+        current_chain = item.get("filters", [])
+        chain = [dict(entry) for entry in current_chain]
+        for action in filter_actions:
+            entry = find_filter(chain, action["filter"])
             if entry:
                 entry["enabled"] = switched(action["mode"], entry["enabled"])
-        if chain != item.get("filters", []):
+        if chain != current_chain:
             self.manager.set_filters(item_id, chain)
 
     def perform(self, action):
@@ -67,12 +73,15 @@ class ScriptRunner(QObject):
         if action["type"] == "mute":
             manager.set_mute(item_id, switched(mode, bool(item["muted"])))
         elif action["type"] == "volume":
-            amount = action["value"] / 100
-            if mode != "set":
-                if item["volume"] is None:
-                    return
-                amount = item["volume"] + (amount if mode == "up" else -amount)
-            manager.set_volume(item_id, round(min(max(amount, 0), 1.5), 2))
+            volume, current_volume = action["value"] / 100, item["volume"]
+            if mode != "set" and current_volume is None:
+                return
+            if mode == "up":
+                raise_limit = MAXIMUM_VOLUME if manager.store.data["allow_volume_boost"] else 1
+                volume = min(current_volume + volume, max(current_volume, raise_limit))
+            elif mode == "down":
+                volume = current_volume - volume
+            manager.set_volume(item_id, round(min(max(volume, 0), MAXIMUM_VOLUME), 2))
         elif action["type"] == "default":
             manager.set_default(item_id)
         elif action["type"] == "connection":

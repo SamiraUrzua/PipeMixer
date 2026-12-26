@@ -31,15 +31,20 @@ class Store:
             self.data.update(json.loads(STORE_PATH.read_text()))
 
         # Scripts refer to filters by ID, so every filter needs one
-        missing = [e for item in self.items.values() for e in item.get("filters", []) if "id" not in e]
-        for entry in missing:
+        entries_without_id = [
+            entry for item in self.items.values() for entry in item.get("filters", []) if "id" not in entry
+        ]
+        for entry in entries_without_id:
             entry["id"] = str(uuid.uuid4())
+
+        for item in self.sources.values():
+            item.setdefault("is_app", item["icon"] != "audio-input-microphone" and not item.get("filters"))
 
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(SAVE_DELAY_MILLISECONDS)
         self.save_timer.timeout.connect(self.save)
-        if missing:
+        if entries_without_id:
             self.save_later()
 
     @property
@@ -58,20 +63,11 @@ class Store:
     def connections(self):
         return self.data["connections"]
 
-    @property
-    def window_size(self):
-        return self.data["window_size"]
-
-    @window_size.setter
-    def window_size(self, size):
-        self.data["window_size"] = list(size)
-        self.save_later()
-
     def set_setting(self, setting_name, value):
         self.data[setting_name] = value
         self.save_later()
 
-    def add_item(self, section, node_name, display_name, icon, is_virtual, port_name=None):
+    def add_item(self, section, node_name, display_name, icon, port_name=None, is_virtual=False, is_app=False):
         item_id = str(uuid.uuid4())
         item = {
             "node_name": node_name,
@@ -84,9 +80,10 @@ class Store:
         }
         if section == "outputs":
             item.update(is_virtual=is_virtual, sources_open=True)
+        else:
+            item["is_app"] = is_app
         self.data[section][item_id] = item
         self.save_later()
-        return item_id
 
     def move_item(self, item_id, position):
         section = "sources" if item_id in self.sources else "outputs"
@@ -107,30 +104,21 @@ class Store:
         self.items[item_id]["display_name"] = display_name
         self.save_later()
 
-    def set_node_name(self, item_id, node_name, device_name, port_name=None):
-        self.items[item_id].update(node_name=node_name, device_name=device_name, port_name=port_name)
-        self.save_later()
-
-    def set_sources_open(self, item_id, sources_open):
-        self.items[item_id]["sources_open"] = sources_open
-        self.save_later()
-
     def set_volume_state(self, item_id, volume, muted):
-        self.items[item_id].update(volume=volume, muted=muted)
-        self.save_later()
+        item = self.items[item_id]
+        if (item["volume"], item["muted"]) != (volume, muted):
+            item.update(volume=volume, muted=muted)
+            self.save_later()
 
     def set_connection(self, source_id, output_id, enabled):
         for connection in self.connections:
             if connection["source_id"] == source_id and connection["output_id"] == output_id:
-                was_enabled = connection["enabled"]
                 connection["enabled"] = enabled
                 break
         else:
-            was_enabled = False
             self.connections.append({"source_id": source_id, "output_id": output_id, "enabled": enabled})
 
         self.save_later()
-        return was_enabled
 
     def move_connection(self, source_id, output_id, position):
         output_connections = [connection for connection in self.connections if connection["output_id"] == output_id]

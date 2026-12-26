@@ -108,12 +108,15 @@ QMenu#settingsMenu { padding: 4px 0; }
 QMenu#settingsMenu::item { padding: 6px 24px 6px 12px; border-radius: 0; }
 
 /* Dialog: tabs and lists */
-#virtualMicTab, #hardwareTab { background: transparent; border: none; border-bottom: 2px solid #2c3140; border-radius: 0; color: #9aa2b5; }
-#virtualMicTab:checked, #hardwareTab:checked { color: #e8eaf0; border-bottom-color: #8b93ff; }
+QTabWidget::pane { border: none; padding-top: 8px; }
+QTabBar::tab { background: transparent; border: none; border-bottom: 2px solid #2c3140; color: #9aa2b5; padding: 8px 20px; font-weight: 600; }
+QTabBar::tab:selected { color: #e8eaf0; border-bottom-color: #8b93ff; }
 QListWidget { background: #181b23; border: 1px solid #2c3140; border-radius: 8px; padding: 4px; outline: none; }
 QListWidget::item { padding: 8px 10px; border-radius: 6px; }
 QListWidget::item:hover { background: #222633; }
 QListWidget::item:selected { background: #343a63; color: #ffffff; }
+
+QStatusBar { background: #181b23; color: #ff6b6b; border-top: 1px solid #2c3140; }
 
 /* Scrollbars */
 QScrollBar:vertical { background: transparent; width: 10px; margin: 0; }

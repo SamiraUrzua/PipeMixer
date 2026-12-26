@@ -3,10 +3,9 @@ import math
 import numpy
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QWidget
 
-from audio_tap import FRAME_MILLISECONDS, AudioTap
-from libpipewire_wrapper import SAMPLE_RATE
+from audio_bindings import SAMPLE_RATE
+from audio_tap import FRAME_MILLISECONDS, AudioTapWidget
 
 FFT_SIZE = 8192
 MINIMUM_FREQUENCY = 20
@@ -17,22 +16,20 @@ LEFT_MARGIN = 36
 RIGHT_MARGIN = 12
 TOP_MARGIN = 8
 BOTTOM_MARGIN = 20
+MINIMUM_HEIGHT = 120
+READOUT_WIDTH = 100
 DECIBEL_GRID_LINES = (0, -20, -40, -60, -80)
 FREQUENCY_GRID_LINES = ((50, "50"), (100, "100"), (200, "200"), (500, "500"), (1000, "1k"), (2000, "2k"), (5000, "5k"), (10000, "10k"))
 
 
-class SpectrumAnalyzer(QWidget):
+class SpectrumAnalyzer(AudioTapWidget):
     needs_samples = True
 
     def __init__(self, pipewire_manager, parent=None):
-        super().__init__(parent)
-        self.pipewire_manager = pipewire_manager
-        self.setFixedHeight(200)
+        super().__init__(pipewire_manager, parent)
+        self.setMinimumHeight(MINIMUM_HEIGHT)
         self.setMouseTracking(True)
         self.hover_position = None
-        self.target = None
-        self.tap = None
-        self.shown = False
 
         self.window_function = numpy.hanning(FFT_SIZE).astype(numpy.float32)
         self.amplitude_scale = 2 / self.window_function.sum()
@@ -43,36 +40,17 @@ class SpectrumAnalyzer(QWidget):
         self.line_frequencies = visible_frequencies
         self.reset()
 
-    def set_target(self, target):
-        if target != self.target:
-            self.stop()
-            self.target = target
-            self.start()
-
-    def start(self):
-        if self.shown and self.tap is None:
-            self.tap = AudioTap.subscribe(self.pipewire_manager, self.target, self)
-
-    def stop(self):
-        if self.tap is not None:
-            self.tap.unsubscribe(self)
-            self.tap = None
-        self.reset()
-        self.update()
-
     def reset(self):
         self.history = numpy.zeros(FFT_SIZE, dtype=numpy.float32)
         self.band_levels = numpy.full(self.line_positions.size, float(MINIMUM_DECIBELS))
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.shown = True
-        self.start()
+        self.set_listening(True)
 
     def hideEvent(self, event):
         super().hideEvent(event)
-        self.shown = False
-        self.stop()
+        self.set_listening(False)
 
     def mouseMoveEvent(self, event):
         self.hover_position = event.position().x()
@@ -143,13 +121,11 @@ class SpectrumAnalyzer(QWidget):
                 painter.setPen(QPen(QColor.fromHsvF(0.78 * position, 0.9, 1.0), 1))
                 painter.drawLine(QPointF(column + 0.5, plot_area.bottom()), QPointF(column + 0.5, line_top))
 
-        self.paint_readout(painter, plot_area)
-
-    def paint_readout(self, painter, plot_area):
-        if self.hover_position is None or not plot_area.left() <= self.hover_position <= plot_area.right():
-            return
-        positions = plot_area.left() + self.line_positions * plot_area.width()
         marker = self.hover_position
+        if marker is None or not plot_area.left() <= marker <= plot_area.right():
+            return
+
+        positions = plot_area.left() + self.line_positions * plot_area.width()
         frequency = MINIMUM_FREQUENCY * (MAXIMUM_FREQUENCY / MINIMUM_FREQUENCY) ** (
             (marker - plot_area.left()) / plot_area.width()
         )
@@ -163,8 +139,8 @@ class SpectrumAnalyzer(QWidget):
 
         painter.setPen(QColor("#ffffff"))
         painter.drawLine(QPointF(marker, plot_area.top()), QPointF(marker, plot_area.bottom()))
-        label_width = 100
-        label_left = marker + 4 if marker + 4 + label_width <= plot_area.right() else marker - 4 - label_width
-        label_area = QRectF(label_left, plot_area.top() + 4, label_width, 16)
+        fits_on_the_right = marker + 4 + READOUT_WIDTH <= plot_area.right()
+        label_left = marker + 4 if fits_on_the_right else marker - 4 - READOUT_WIDTH
+        label_area = QRectF(label_left, plot_area.top() + 4, READOUT_WIDTH, 16)
         painter.fillRect(label_area, QColor("#2c3140"))
         painter.drawText(label_area, Qt.AlignmentFlag.AlignCenter, text)

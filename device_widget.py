@@ -4,10 +4,8 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu
 
 import filters
 from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
-from device_dialog import DeviceDialog
 from filters_dialog import FiltersDialog, apply_filter_chain
-from peak_meter import FILTERED, PeakMeter
-from pipewire_manager import SOURCE_MEDIA_CLASSES
+from peak_meter import PeakMeter
 
 MAXIMUM_VOLUME_PERCENT = 150
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
@@ -21,7 +19,7 @@ class DeviceWidget(DraggableFrame):
         self.store = pipewire_manager.store
         self.is_output = item_id in self.store.outputs
         self.shown_rows = None
-        item = self.store.items[item_id]
+        self.jack = None
 
         card_layout = QVBoxLayout(self)
         card_layout.setContentsMargins(10, 8, 10, 8)
@@ -80,14 +78,8 @@ class DeviceWidget(DraggableFrame):
         self.level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
         card_layout.addWidget(self.level_block)
 
-        is_app = item["node_name"] and any(
-            properties.get("node.name") == item["node_name"] and properties["media.class"].startswith("Stream/")
-            for properties in pipewire_manager.nodes.values()
-        )
-        has_filters = not self.is_output and not is_app and item["icon"] != "application-x-executable"
-        self.filters_button = None
         self.section_toggle = None
-        if self.is_output or has_filters:
+        if self.is_output or not self.store.sources[item_id]["is_app"]:
             self.section_title = "Sources" if self.is_output else "Filters"
             self.section_open_key = "sources_open" if self.is_output else "filters_open"
 
@@ -109,7 +101,6 @@ class DeviceWidget(DraggableFrame):
                 section_button.clicked.connect(
                     lambda: FiltersDialog.open_for(self.pipewire_manager, self.item_id, self.window())
                 )
-                self.filters_button = section_button
             section_button.setProperty("role", "card")
             self.section_button = section_button
 
@@ -132,84 +123,74 @@ class DeviceWidget(DraggableFrame):
         if item is None:
             return
 
-        node_ids = self.pipewire_manager.nodes_for_item(self.item_id)
+        manager = self.pipewire_manager
+        node_ids = manager.nodes_for_item(self.item_id)
         offline = not node_ids
-        inactive = not offline and not self.pipewire_manager.is_port_active(self.item_id)
-        media_class = self.pipewire_manager.nodes[node_ids[0]]["media.class"] if node_ids else ""
-        default_key = "default.audio.sink" if media_class == "Audio/Sink" else "default.audio.source"
-        unplugged = not offline and not self.pipewire_manager.is_port_available(self.item_id)
+        inactive = not offline and not manager.is_port_active(self.item_id)
+        unplugged = not offline and not manager.is_port_available(self.item_id)
+        dimmed = offline or inactive or unplugged
+        collapsed = self.store.data["offline_display"] != "normal" and dimmed
+        muted = bool(item["muted"])
+        media_class = manager.nodes[node_ids[0]]["media.class"] if node_ids else ""
+        is_sink = media_class == "Audio/Sink"
+
+        default_node_name = manager.default_node_names.get("sink" if is_sink else "source")
+        is_default = not offline and not inactive and default_node_name == item["node_name"]
         self.default_button.setEnabled(not unplugged)
-        is_default = not inactive and self.pipewire_manager.default_node_names.get(default_key) == item["node_name"]
         self.default_button.setVisible(media_class.startswith("Audio/"))
         self.default_button.setChecked(is_default)
         self.default_button.setText("\u2713 Default" if is_default else "Set default")
-        self.default_button.setToolTip(f"Default {'output' if media_class == 'Audio/Sink' else 'input'} device")
-        peak_target = None
-        if not item["muted"]:
-            for node_id in [] if inactive else node_ids:
-                properties = self.pipewire_manager.nodes[node_id]
-                allows_suspend = properties["media.class"] != "Audio/Source"
-                if allows_suspend and node_id not in self.pipewire_manager.running_node_ids:
-                    continue
+        self.default_button.setToolTip(f"Default {'output' if is_sink else 'input'} device")
 
-                if properties["media.class"].startswith("Stream/"):
-                    peak_target = (node_id, None, int(properties.get("object.serial", node_id)), allows_suspend)
-                elif properties["media.class"] == "Audio/Sink":
-                    peak_target = (node_id, f"{item['node_name']}.monitor", None, allows_suspend)
-                else:
-                    peak_target = (node_id, item["node_name"], None, allows_suspend)
-                break
-        active = sum(entry["enabled"] for entry in item.get("filters", []))
-        if self.filters_button is not None:
-            self.filters_button.setProperty("active", bool(active))
-            self.filters_button.style().unpolish(self.filters_button)
-            self.filters_button.style().polish(self.filters_button)
-        if active and not self.is_output:
-            # A filtered mic shows its level after the filters
-            audible = not item["muted"] and self.pipewire_manager.source_nodes(self.item_id)
-            peak_target = (FILTERED, self.item_id) if node_ids and audible else None
-        collapsed = self.store.data["offline_display"] != "normal" and (offline or inactive or unplugged)
-        self.level_block.setVisible(not collapsed)
-        show_peaks = self.store.data["show_peaks"] and self.pipewire_manager.peaks is not None and not collapsed
-        self.peak_meter.setVisible(show_peaks)
-        self.peak_meter.set_target(peak_target if show_peaks else None)
-        self.level_grid.removeWidget(self.volume_slider)
-        self.level_grid.addWidget(self.volume_slider, 0, 0, 1 if show_peaks else 3, 1)
-        volume, muted = item["volume"], bool(item["muted"])
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
-
         self.icon_label.setPixmap(QIcon.fromTheme(item["icon"]).pixmap(icon_size, icon_size))
         status = " (offline)" if offline else " (unplugged)" if unplugged else " (inactive)" if inactive else ""
         self.name_label.setText(f"{item['display_name']}{status}")
 
-        if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
-            self.volume_slider.blockSignals(True)
-            self.volume_slider.setMaximum(MAXIMUM_VOLUME_PERCENT if self.store.data["allow_volume_boost"] else 100)
-            self.volume_slider.setValue(round((volume or 0) * 100))
-            self.volume_slider.blockSignals(False)
-            self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
-        self.mute_button.setChecked(muted)
-        self.peak_meter.set_muted(muted)
+        self.level_block.setVisible(not collapsed)
+        self.refresh_level(item, adjustable=not offline and not inactive, collapsed=collapsed)
 
-        jack = ("speaker" if media_class == "Audio/Sink" else "microphone") if is_default else ""
-        dimmed = offline or inactive or unplugged
-        if self.property("offline") != dimmed or self.property("muted") != muted or self.property("jack") != jack:
-            self.setProperty("jack", jack)
+        jack = ("speaker" if is_sink else "microphone") if is_default else None
+        if jack != self.jack:
+            self.jack = jack
+            self.update()
+        if self.property("offline") != dimmed or self.property("muted") != muted:
             self.setProperty("offline", dimmed)
             self.setProperty("muted", muted)
             for widget in (self, *self.findChildren(QWidget)):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
 
-        if self.section_toggle is None:
-            return
+        if self.section_toggle is not None:
+            self.refresh_rows(item, collapsed)
 
+    def refresh_level(self, item, adjustable, collapsed):
+        volume, muted = item["volume"], bool(item["muted"])
+        show_peaks = self.store.data["show_peaks"] and not collapsed
+        self.peak_meter.setVisible(show_peaks)
+        self.peak_meter.set_target(self.pipewire_manager.meter_target(self.item_id) if show_peaks and not muted else None)
+        self.peak_meter.set_muted(muted)
+        self.level_grid.removeWidget(self.volume_slider)
+        self.level_grid.addWidget(self.volume_slider, 0, 0, 1 if show_peaks else 3, 1)
+
+        self.volume_slider.setEnabled(adjustable)
+        self.mute_button.setEnabled(adjustable)
+        self.mute_button.setChecked(muted)
+        if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
+            self.volume_slider.blockSignals(True)
+            self.volume_slider.setMaximum(MAXIMUM_VOLUME_PERCENT if self.store.data["allow_volume_boost"] else 100)
+            self.volume_slider.setValue(round((volume or 0) * 100))
+            self.volume_slider.blockSignals(False)
+            self.volume_label.setText("" if volume is None else f"{round(volume * 100)}%")
+
+    def refresh_rows(self, item, collapsed):
         if self.is_output:
+            sources = self.store.sources
             rows = [
                 (
                     connection["source_id"],
-                    self.store.items[connection["source_id"]]["display_name"],
-                    self.store.items[connection["source_id"]]["icon"],
+                    sources[connection["source_id"]]["display_name"],
+                    sources[connection["source_id"]]["icon"],
                     connection["enabled"],
                     not self.pipewire_manager.nodes_for_item(connection["source_id"]),
                 )
@@ -218,9 +199,14 @@ class DeviceWidget(DraggableFrame):
             ]
         else:
             rows = [
-                (filter_index, filters.FILTERS[entry["type"]][0], None, entry["enabled"], False)
+                (filter_index, filters.filter_definition(entry["type"])[0], None, entry["enabled"], False)
                 for filter_index, entry in enumerate(item.get("filters", []))
             ]
+            has_active_filters = self.pipewire_manager.has_active_filters(self.item_id)
+            if self.section_button.property("active") != has_active_filters:
+                self.section_button.setProperty("active", has_active_filters)
+                self.section_button.style().unpolish(self.section_button)
+                self.section_button.style().polish(self.section_button)
 
         expanded = item.get(self.section_open_key, False) and bool(rows)
         self.section_toggle.setText(f"{self.section_title} ({len(rows)})")
@@ -273,7 +259,8 @@ class DeviceWidget(DraggableFrame):
             if self.is_output:
                 disconnect_button = QPushButton("\u2715")
                 disconnect_button.setProperty("role", "icon")
-                disconnect_button.setAccessibleName("Disconnect")
+                disconnect_button.setAccessibleName("Remove")
+                disconnect_button.setToolTip("Removes it from PipeMixer, the connection stays as it is")
                 disconnect_button.clicked.connect(
                     lambda _, row_key=row_key: self.pipewire_manager.remove_connection(row_key, self.item_id)
                 )
@@ -282,13 +269,12 @@ class DeviceWidget(DraggableFrame):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        jack = self.property("jack")
-        if not jack:
+        if self.jack is None:
             return
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        glow_color = QColor("#a8587e" if jack == "microphone" else "#5c9458")
+        glow_color = QColor("#a8587e" if self.jack == "microphone" else "#5c9458")
         for inset in range(1, 8):
             glow_color.setAlphaF(0.5 * (1 - inset / 8) ** 2)
             painter.setPen(QPen(glow_color, 1))
@@ -371,20 +357,6 @@ class DeviceWidget(DraggableFrame):
         self.name_edit.hide()
         self.name_label.show()
         self.pipewire_manager.rename_item(self.item_id, display_name)
-
-    def contextMenuEvent(self, event):
-        if self.store.items[self.item_id].get("is_virtual"):
-            return
-
-        menu = QMenu(self)
-        reassociate_action = menu.addAction("Re-associate")
-        if menu.exec(event.globalPos()) is not reassociate_action:
-            return
-
-        media_classes = ("Audio/Sink",) if self.is_output else SOURCE_MEDIA_CLASSES
-        dialog = DeviceDialog(self.pipewire_manager, media_classes, self, title="Re-associate")
-        if dialog.exec() and dialog.selected_node_id() is not None:
-            self.pipewire_manager.reassociate_item(self.item_id, dialog.selected_node_id(), dialog.selected_port_name())
 
     def remove(self):
         item = self.store.items[self.item_id]

@@ -3,9 +3,8 @@ import time
 
 from PySide6.QtCore import QRectF, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QWidget
 
-from audio_tap import FILTERED, FRAME_MILLISECONDS, AudioTap
+from audio_tap import FRAME_MILLISECONDS, AudioTapWidget
 
 MINIMUM_DECIBELS = -60
 ZONES = ((MINIMUM_DECIBELS, -18, QColor("#2ecc71")), (-18, -6, QColor("#f1c40f")), (-6, 0, QColor("#e74c3c")))
@@ -15,31 +14,19 @@ CLIP_HOLD_SECONDS = 2
 PAUSE_DELAY_MILLISECONDS = 3000
 
 
-class PeakMeter(QWidget):
-    needs_samples = False
-
+class PeakMeter(AudioTapWidget):
     def __init__(self, pipewire_manager, parent=None):
-        super().__init__(parent)
-        self.pipewire_manager = pipewire_manager
+        super().__init__(pipewire_manager, parent)
+        self.listening = True
         self.setFixedHeight(8)
         self.setToolTip("Peak level (dBFS)\nGreen: safe\nYellow: loud, above -18\nRed: near clipping, above -6")
-        self.target = None
-        self.tap = None
-        self.paused = False
         self.muted = False
-        self.drawn_state = None
         self.reset()
 
         self.pause_timer = QTimer(self)
         self.pause_timer.setSingleShot(True)
         self.pause_timer.setInterval(PAUSE_DELAY_MILLISECONDS)
-        self.pause_timer.timeout.connect(self.pause)
-
-    def set_target(self, target):
-        if target != self.target:
-            self.stop()
-            self.target = target
-            self.start()
+        self.pause_timer.timeout.connect(lambda: self.set_listening(False))
 
     def set_muted(self, muted):
         if muted != self.muted:
@@ -49,31 +36,15 @@ class PeakMeter(QWidget):
     def set_paused(self, paused):
         if not paused:
             self.pause_timer.stop()
-            if self.paused:
-                self.paused = False
-                self.start()
-        elif not self.paused and not self.pause_timer.isActive():
+            self.set_listening(True)
+        elif self.listening and not self.pause_timer.isActive():
             self.pause_timer.start()
-
-    def pause(self):
-        self.paused = True
-        self.stop()
-
-    def start(self):
-        if not self.paused:
-            self.tap = AudioTap.subscribe(self.pipewire_manager, self.target, self)
-
-    def stop(self):
-        if self.tap is not None:
-            self.tap.unsubscribe(self)
-            self.tap = None
-        self.reset()
-        self.update()
 
     def reset(self):
         self.level = self.held_peak = MINIMUM_DECIBELS
         self.held_until = 0
         self.clipped_until = 0
+        self.drawn_state = None
 
     def advance(self, peak, samples):
         now = time.monotonic()

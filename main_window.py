@@ -12,11 +12,11 @@ from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
 from filters_dialog import FiltersDialog
 from manage_filters_dialog import ManageFiltersDialog
-from pipewire_manager import SOURCE_MEDIA_CLASSES
 from scripts import ScriptRunner
 from scripts_dialog import ScriptsDialog
 from x11_window_watcher import X11WindowWatcher
 
+STATUS_MESSAGE_MILLISECONDS = 10000
 
 
 class MainWindow(QMainWindow):
@@ -37,7 +37,7 @@ class MainWindow(QMainWindow):
         settings_menu = self.menuBar().addMenu("Settings")
         settings_menu.setObjectName("settingsMenu")
         for setting_name, label, available in (
-            ("show_peaks", "Show peak meters", pipewire_manager.peaks is not None),
+            ("show_peaks", "Show peak meters", True),
             ("allow_volume_boost", "Allow volume above 100%", True),
             ("close_to_tray", "Close to tray", QSystemTrayIcon.isSystemTrayAvailable()),
         ):
@@ -70,12 +70,18 @@ class MainWindow(QMainWindow):
         self.tray_icon = QSystemTrayIcon(logo_icon, self)
         self.tray_icon.setToolTip("PipeMixer")
         self.tray_icon.activated.connect(
-            lambda reason: self.show_from_tray() if reason == QSystemTrayIcon.ActivationReason.Trigger else None
+            lambda reason: self.bring_to_front() if reason == QSystemTrayIcon.ActivationReason.Trigger else None
         )
         tray_menu = QMenu(self)
-        tray_menu.addAction(logo_icon, "Show PipeMixer").triggered.connect(self.show_from_tray)
+        tray_menu.addAction(logo_icon, "Show PipeMixer").triggered.connect(self.bring_to_front)
         tray_menu.addAction("Quit").triggered.connect(self.quit_application)
         self.tray_icon.setContextMenu(tray_menu)
+
+        status_bar = self.statusBar()
+        status_bar.setSizeGripEnabled(False)
+        status_bar.messageChanged.connect(lambda message: status_bar.setVisible(bool(message)))
+        status_bar.hide()
+        pipewire_manager.problem.connect(self.report)
 
         central_widget = QWidget()
         columns_layout = QHBoxLayout(central_widget)
@@ -118,8 +124,8 @@ class MainWindow(QMainWindow):
             self.column_layouts[column_name] = cards_container.cards_layout
             columns_layout.addLayout(column_layout, 1)
 
-        if pipewire_manager.store.window_size:
-            self.resize(*pipewire_manager.store.window_size)
+        if pipewire_manager.store.data["window_size"]:
+            self.resize(*pipewire_manager.store.data["window_size"])
 
         pipewire_manager.changed.connect(self.refresh)
         self.refresh()
@@ -132,6 +138,10 @@ class MainWindow(QMainWindow):
         self.bind_hotkeys()
 
     def refresh(self):
+        if ReorderContainer.drag_in_progress:
+            self.pipewire_manager.refresh_ui()
+            return
+
         store = self.pipewire_manager.store
         self.tray_icon.setVisible(store.data["close_to_tray"])
 
@@ -164,11 +174,12 @@ class MainWindow(QMainWindow):
 
     def report(self, message):
         print(message)
+        self.statusBar().showMessage(message, STATUS_MESSAGE_MILLISECONDS)
         self.tray_icon.showMessage("PipeMixer", message)
 
     def bind_hotkeys(self):
-        self.hotkeys.bind([(s["id"], s["name"], s["hotkey"])
-                           for s in self.pipewire_manager.store.data["scripts"] if s["hotkey"]])
+        self.hotkeys.bind([(script["id"], script["name"], script["hotkey"])
+                           for script in self.pipewire_manager.store.data["scripts"] if script["hotkey"]])
 
     def edit_scripts(self):
         self.hotkeys.bind([])  # released so that the editor can record them
@@ -188,14 +199,14 @@ class MainWindow(QMainWindow):
         self.pipewire_manager.store.set_setting(setting_name, value)
         self.pipewire_manager.refresh_ui()
 
-    def show_from_tray(self):
+    def bring_to_front(self):
         self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         self.show()
         self.raise_()
         self.activateWindow()
 
     def quit_application(self):
-        self.pipewire_manager.store.window_size = (self.width(), self.height())
+        self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
         QApplication.exit()
 
     def pause_unseen_meters(self):
@@ -245,21 +256,22 @@ class MainWindow(QMainWindow):
         self.pause_unseen_meters()
 
     def add_source(self):
-        dialog = DeviceDialog(self.pipewire_manager, SOURCE_MEDIA_CLASSES, self)
-        if dialog.exec() and dialog.selected_node_id() is not None:
-            self.pipewire_manager.add_item(dialog.selected_node_id(), "sources")
+        dialog = DeviceDialog(self.pipewire_manager, "sources", self)
+        if dialog.exec() and dialog.selected_device() is not None:
+            node_id, _ = dialog.selected_device()
+            self.pipewire_manager.add_item(node_id, "sources")
 
     def add_output(self):
-        dialog = DeviceDialog(self.pipewire_manager, ("Audio/Sink",), self, title="Add output", offers_virtual_mic=True)
+        dialog = DeviceDialog(self.pipewire_manager, "outputs", self)
         if not dialog.exec():
             return
 
         virtual_mic_name = dialog.virtual_mic_name()
-        node_id = dialog.selected_node_id()
         if virtual_mic_name:
             self.pipewire_manager.add_virtual_mic(virtual_mic_name)
-        elif node_id is not None:
-            self.pipewire_manager.add_item(node_id, "outputs", dialog.selected_port_name())
+        elif dialog.selected_device() is not None:
+            node_id, port_name = dialog.selected_device()
+            self.pipewire_manager.add_item(node_id, "outputs", port_name)
 
     def restart_pipewire(self):
         answer = QMessageBox.question(
@@ -273,10 +285,6 @@ class MainWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             return
 
-        # The meters are stopped here so that they start again on the new server, even if node IDs repeat
-        for device_widget in self.device_widgets.values():
-            device_widget.peak_meter.set_target(None)
-
         try:
             self.pipewire_manager.restart_pipewire()
         except (OSError, subprocess.SubprocessError) as error:
@@ -284,7 +292,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Restart PipeWire", f"Could not restart PipeWire:\n{details}")
 
     def closeEvent(self, event):
-        self.pipewire_manager.store.window_size = (self.width(), self.height())
+        self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
         if self.pipewire_manager.store.data["close_to_tray"] and QSystemTrayIcon.isSystemTrayAvailable():
             event.ignore()
             self.hide()

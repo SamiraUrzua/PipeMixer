@@ -123,13 +123,13 @@ class ManageFiltersDialog(QDialog):
             else:
                 for item_id, chain in previous_chains.items():
                     remaining_chain = [entry for entry in chain if entry["type"] not in removed_kinds]
-                    self.manager.set_filters(item_id, remaining_chain, None)
+                    self.manager.set_filters(item_id, remaining_chain)
                 filters.uninstall_plugin(package_kind)
         except Exception as error:
             failure = str(getattr(error, "stderr", None) or error)
             for item_id, chain in previous_chains.items():
                 try:
-                    self.manager.set_filters(item_id, chain, None)
+                    self.manager.set_filters(item_id, chain)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as restore_error:
                     failure += f"\nCould not restore filters: {restore_error}"
         finally:

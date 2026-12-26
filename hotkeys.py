@@ -1,37 +1,30 @@
 """Global hotkeys: an X11 key grab, or the GlobalShortcuts portal on Wayland."""
-import ctypes
-import ctypes.util
 import os
 import threading
 
 from PySide6.QtCore import QObject, QSocketNotifier, Signal
+from Xlib import XK, X
+from Xlib.display import Display
+from Xlib.error import BadAccess, CatchError, DisplayError
 
-NAMES = {"Space": "space", "PgUp": "Prior", "PgDown": "Next", "Ins": "Insert", "Del": "Delete", "Esc": "Escape",
-         "Backspace": "BackSpace", "Enter": "KP_Enter", "Print": "Print", "-": "minus", "=": "equal",
-         ",": "comma", ".": "period", "/": "slash", ";": "semicolon", "'": "apostrophe", "`": "grave",
-         "[": "bracketleft", "]": "bracketright", "\\": "backslash"}
-X_MODIFIERS = {"Shift": 1, "Ctrl": 4, "Alt": 8, "Meta": 64}
+KEY_NAMES = {"Space": "space", "PgUp": "Prior", "PgDown": "Next", "Ins": "Insert", "Del": "Delete", "Esc": "Escape",
+             "Backspace": "BackSpace", "Enter": "KP_Enter", "Print": "Print", "+": "plus", "-": "minus", "=": "equal",
+             ",": "comma", ".": "period", "/": "slash", ";": "semicolon", "'": "apostrophe", "`": "grave",
+             "[": "bracketleft", "]": "bracketright", "\\": "backslash"}
+NUMPAD_KEY_NAMES = {"+": "Add", "-": "Subtract", "*": "Multiply", "/": "Divide", ".": "Decimal", ",": "Separator",
+                    "Enter": "Enter"}
+X_MODIFIERS = {"Shift": X.ShiftMask, "Ctrl": X.ControlMask, "Alt": X.Mod1Mask, "Meta": X.Mod4Mask}
 PORTAL_MODIFIERS = {"Shift": "SHIFT", "Ctrl": "CTRL", "Alt": "ALT", "Meta": "LOGO"}
 
 
 def parse(sequence):
-    *modifiers, key = sequence.split("+")
-    return modifiers, NAMES.get(key, key.lower() if len(key) == 1 else key)
-
-
-class KeyEvent(ctypes.Structure):
-    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
-                ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("root", ctypes.c_ulong),
-                ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong), ("x", ctypes.c_int), ("y", ctypes.c_int),
-                ("x_root", ctypes.c_int), ("y_root", ctypes.c_int), ("state", ctypes.c_uint),
-                ("keycode", ctypes.c_uint)]
-
-
-class Event(ctypes.Union):
-    _fields_ = [("key", KeyEvent), ("padding", ctypes.c_long * 24)]
-
-
-ErrorHandler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+    modifiers_text, _, key_start = sequence[:-1].rpartition("+")
+    key = key_start + sequence[-1]
+    modifiers = modifiers_text.split("+") if modifiers_text else []
+    if "Num" in modifiers:
+        modifiers.remove("Num")
+        return modifiers, "KP_" + NUMPAD_KEY_NAMES.get(key, KEY_NAMES.get(key, key))
+    return modifiers, KEY_NAMES.get(key, key.lower() if len(key) == 1 else key)
 
 
 class X11Hotkeys(QObject):
@@ -41,65 +34,61 @@ class X11Hotkeys(QObject):
     def __init__(self):
         super().__init__()
         self.display = self.notifier = None
+        self.script_ids = {}
+        self.held_keycodes = set()
 
     def bind(self, shortcuts):
         """shortcuts: [(script_id, name, sequence)]"""
         self.close()
         if not shortcuts:
             return
-        x = self.x = ctypes.CDLL(ctypes.util.find_library("X11"))
-        x.XOpenDisplay.restype = ctypes.c_void_p
-        x.XStringToKeysym.restype = ctypes.c_ulong
-        x.XDefaultRootWindow.restype = ctypes.c_ulong
-        x.XDefaultRootWindow.argtypes = x.XPending.argtypes = x.XConnectionNumber.argtypes = [ctypes.c_void_p]
-        x.XCloseDisplay.argtypes = [ctypes.c_void_p]
-        x.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
-        x.XKeysymToKeycode.restype = ctypes.c_ubyte
-        x.XGrabKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_ulong,
-                               ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        x.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-        x.XkbSetDetectableAutoRepeat.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-        x.XSetErrorHandler.argtypes = [ctypes.c_void_p]
-        x.XSetErrorHandler.restype = ctypes.c_void_p
-        self.display = x.XOpenDisplay(None)
-        if not self.display:
-            self.failed.emit("Hotkeys: cannot open the X display.")
+        try:
+            self.display = Display()
+        except DisplayError as error:
+            self.failed.emit(f"Hotkeys: {error}")
             return
-        x.XkbSetDetectableAutoRepeat(self.display, 1, None)
-        self.keys, self.held = {}, set()
-        errors = []
-        # Without a handler, a key already taken by another app would end PipeMixer
-        handler = ErrorHandler(lambda *_: errors.append(1) or 0)
-        previous = x.XSetErrorHandler(ctypes.cast(handler, ctypes.c_void_p))
-        root = x.XDefaultRootWindow(self.display)
+
+        self.script_ids = {}
+        self.held_keycodes = set()
+        root_window = self.display.screen().root
         for script_id, name, sequence in shortcuts:
             modifiers, key = parse(sequence)
-            code = x.XKeysymToKeycode(self.display, x.XStringToKeysym(key.encode()))
-            mask = sum(X_MODIFIERS.get(m, 0) for m in modifiers)
-            errors.clear()
-            if code:
+            keysym = ord(key) if len(key) == 1 else XK.string_to_keysym(key)
+            keycode, column = next(iter(self.display.keysym_to_keycodes(keysym)), (0, 0)) if keysym else (0, 0)
+            modifier_mask = sum(X_MODIFIERS.get(modifier, 0) for modifier in modifiers)
+            if column % 2 and not key.startswith("KP_"):
+                modifier_mask |= X.ShiftMask
+
+            grab_error = CatchError(BadAccess)
+            if keycode:
                 for locks in (0, 2, 16, 18):  # with Caps Lock and Num Lock on or off
-                    x.XGrabKey(self.display, code, mask | locks, root, 0, 1, 1)
-                x.XSync(self.display, 0)
-            if not code or errors:
+                    root_window.grab_key(
+                        keycode, modifier_mask | locks, False, X.GrabModeAsync, X.GrabModeAsync, onerror=grab_error
+                    )
+                self.display.sync()
+            if not keycode or grab_error.get_error():
                 self.failed.emit(f"Could not assign {sequence} to {name}. It may be in use.")
             else:
-                self.keys[code, mask] = script_id
-        x.XSetErrorHandler(previous)
-        self.notifier = QSocketNotifier(x.XConnectionNumber(self.display), QSocketNotifier.Type.Read, self)
-        self.notifier.activated.connect(self.read)
+                self.script_ids[keycode, modifier_mask] = script_id
 
-    def read(self):
-        event = Event()
-        while self.display and self.x.XPending(self.display):
-            self.x.XNextEvent(self.display, ctypes.byref(event))
-            code = event.key.keycode
-            if event.key.type == 3:  # release
-                self.held.discard(code)
-            elif event.key.type == 2 and code not in self.held:
-                self.held.add(code)
-                script_id = self.keys.get((code, event.key.state & 77))
+        self.notifier = QSocketNotifier(self.display.fileno(), QSocketNotifier.Type.Read, self)
+        self.notifier.activated.connect(self.read_events)
+        self.read_events()
+
+    def read_events(self):
+        while self.display and self.display.pending_events():
+            event = self.display.next_event()
+            if event.type not in (X.KeyPress, X.KeyRelease):
+                continue
+
+            keycode = event.detail
+            if event.type == X.KeyRelease:
+                still_pressed = self.display.query_keymap()[keycode // 8] >> keycode % 8 & 1
+                if not still_pressed:
+                    self.held_keycodes.discard(keycode)
+            elif keycode not in self.held_keycodes:
+                self.held_keycodes.add(keycode)
+                script_id = self.script_ids.get((keycode, event.state & sum(X_MODIFIERS.values())))
                 if script_id:
                     self.activated.emit(script_id)
 
@@ -108,7 +97,7 @@ class X11Hotkeys(QObject):
             self.notifier.setEnabled(False)
             self.notifier.deleteLater()
         if self.display:
-            self.x.XCloseDisplay(self.display)  # also releases the grabs
+            self.display.close()  # also releases the grabs
         self.display = self.notifier = None
 
 
@@ -151,11 +140,13 @@ class PortalHotkeys(QObject):
                             raise RuntimeError("the request was refused")
                         if session is None:
                             session = body[1]["session_handle"][1]
-                            entries = [(script_id, {
-                                "description": ("s", name),
-                                "preferred_trigger": ("s", "+".join(
-                                    [PORTAL_MODIFIERS[m] for m in parse(sequence)[0]] + [parse(sequence)[1]])),
-                            }) for script_id, name, sequence in shortcuts]
+                            entries = []
+                            for script_id, name, sequence in shortcuts:
+                                modifiers, key = parse(sequence)
+                                trigger = "+".join([*(PORTAL_MODIFIERS[modifier] for modifier in modifiers), key])
+                                entries.append(
+                                    (script_id, {"description": ("s", name), "preferred_trigger": ("s", trigger)})
+                                )
                             connection.send(new_method_call(
                                 portal, "BindShortcuts", "oa(sa{sv})sa{sv}",
                                 (session, entries, "", {"handle_token": ("s", "pipemixer_bind")})))

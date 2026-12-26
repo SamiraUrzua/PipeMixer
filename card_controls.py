@@ -95,6 +95,8 @@ class DraggableFrame(QFrame):
 
 
 class ReorderContainer(QWidget):
+    drag_in_progress = False
+
     def __init__(self, scroll_area, move_card):
         super().__init__()
         self.scroll_area = scroll_area
@@ -109,6 +111,7 @@ class ReorderContainer(QWidget):
         self.ghost_card.hide()
 
     def start_drag(self, dragged_card, hot_spot):
+        ReorderContainer.drag_in_progress = True
         self.dragged_card = dragged_card
         self.drag_hot_spot = hot_spot
         self.drag_preview = QLabel(
@@ -159,6 +162,7 @@ class ReorderContainer(QWidget):
             self.finish_drag(cancelled=True)
 
     def finish_drag(self, cancelled):
+        ReorderContainer.drag_in_progress = False
         self.releaseMouse()
         self.releaseKeyboard()
         self.drag_preview.deleteLater()
