@@ -1,6 +1,8 @@
 import ctypes, functools, hashlib, io, itertools, json, math, os, platform, shutil, subprocess, urllib.request, zipfile
 from pathlib import Path
 
+from store import CONFIG_DIRECTORY, write_file
+
 PLUGINS = {
     "rnnoise": {
         "file": "librnnoise_ladspa.so", "label": "noise_suppressor_mono", "ports": ("Input", "Output"),
@@ -26,16 +28,17 @@ PACKAGES = {
              "swh_pitchScale")),
 }
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
-CONFIGS = Path.home() / ".config/pipemixer/filters"
+CONFIGS = CONFIG_DIRECTORY / "filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
 CAPTURE_NAME_PREFIX = "pipemixer_capture_"
 FILTERED_NAME_PREFIX = "pipemixer_filter_"
+SOUND_NAME_PREFIX = "pipemixer_sound_"
 
 FILTERS = {
     "rnnoise": ("Noise suppression (RNNoise)", [("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
     "deepfilter": ("Noise suppression (DeepFilterNet)", [
         ("Attenuation Limit (dB)", "Max reduction (dB)", 0, 100, 60)]),
-    "gain": ("Gain", [("Mult", "Gain (dB)", -30, 30, 0)]),
+    "gain": ("Gain", [("Mult", "Gain (dB)", -60, 30, 0)]),
     "highpass": ("High-pass", [("Freq", "Cutoff (Hz)", 20, 500, 80)]),
     "noisegate": ("Noise gate", [
         ("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04), ("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
@@ -172,6 +175,33 @@ def plugin_path(kind):
     return next((path for folder in plugin_folders() for path in folder.glob(pattern)), None)
 
 
+def is_installed(kind):
+    return kind in FILTERS and (kind not in PLUGINS or plugin_path(kind) is not None)
+
+
+def display_format(kind, control_definition):
+    control, label, low, high, default = control_definition
+    if control.endswith("(s)") and label.endswith("(ms)"):
+        scale = 1000
+    elif control.endswith("Threshold") and label.endswith("(%)"):
+        scale = 100
+    else:
+        scale = 1
+
+    displayed_span = (high - low) * scale
+    if kind.startswith("swh_") and all(isinstance(bound, int) for bound in (low, high, default)):
+        decimals = 0
+    elif displayed_span <= 2:
+        decimals = 3
+    elif displayed_span <= 20:
+        decimals = 2
+    elif displayed_span <= 1000:
+        decimals = 1
+    else:
+        decimals = 0
+    return scale, decimals
+
+
 def download_plugin(kind):
     if kind == "swh":
         for command in (
@@ -195,8 +225,7 @@ def download_plugin(kind):
         raise RuntimeError("The download failed verification.")
     if plugin["member"]:
         data = zipfile.ZipFile(io.BytesIO(data)).read(plugin["member"])
-    LOCAL.mkdir(parents=True, exist_ok=True)
-    (LOCAL / plugin["file"]).write_bytes(data)
+    write_file(LOCAL / plugin["file"], data)
 
 
 def uninstall_plugin(kind):
@@ -222,54 +251,75 @@ def control_value(control, value):
     return 10 ** (value / 20) if control == "Mult" else value
 
 
-def write_config(item_id, mic_label, item_filters):
+def switch_controls(filter_id, filtered_level):
+    return {f"f{filter_id}_switch:Gain 1": filtered_level, f"f{filter_id}_switch:Gain 2": 1 - filtered_level}
+
+
+def uses_switches(item_id):
+    path = config_path(item_id)
+    return path.exists() and "_switch" in path.read_text()
+
+
+def write_config(item_id, source_label, item_filters, is_app):
     nodes, ports, internal_links = [], [], []
-    for index, entry in enumerate(entry for entry in item_filters if entry["enabled"]):
-        kind, name = entry["type"], f"f{index}"
-        if kind not in FILTERS or (kind in PLUGINS and plugin_path(kind) is None):
-            raise RuntimeError("A filter plugin is missing. Remove or turn off the missing filter first.")
+    for entry in item_filters:
+        kind, name = entry["type"], f"f{entry['id']}"
+        if not is_installed(kind):
+            if entry["enabled"]:
+                raise RuntimeError("A filter plugin is missing. Remove or turn off the missing filter first.")
+            continue
         controls = {
             control: control_value(control, entry["values"].get(control, default))
             for control, _, _, _, default in FILTERS[kind][1]
         }
         if kind in PLUGINS:
-            plugin, path = PLUGINS[kind], plugin_path(kind)
-            node = {"type": "ladspa", "plugin": str(path), "label": plugin["label"]}
-            input_port, output_port = (f"{name}:{port}" for port in plugin["ports"])
-            if "stereo_inputs" in plugin:
-                nodes.append({"type": "builtin", "label": "copy", "name": f"{name}_split"})
-                internal_links += [{"output": f"{name}_split:Out", "input": f"{name}:{port}"}
-                                   for port in plugin["stereo_inputs"]]
-                input_port = f"{name}_split:In"
-            if "stereo_outputs" in plugin:
-                nodes.append({"type": "builtin", "label": "mixer", "name": f"{name}_join",
-                              "control": {f"Gain {channel}": 1 / len(plugin["stereo_outputs"])
-                                          for channel in range(1, len(plugin["stereo_outputs"]) + 1)}})
-                internal_links += [{"output": f"{name}:{port}", "input": f"{name}_join:In {channel}"}
-                                   for channel, port in enumerate(plugin["stereo_outputs"], 1)]
-                output_port = f"{name}_join:Out"
-            ports.append((input_port, output_port))
+            plugin = PLUGINS[kind]
+            node = {"type": "ladspa", "plugin": str(plugin_path(kind)), "label": plugin["label"]}
+            filter_inputs = plugin.get("stereo_inputs", plugin["ports"][:1])
+            filter_outputs = plugin.get("stereo_outputs", plugin["ports"][1:])
         else:
             label = {"gain": "linear", "highpass": "bq_highpass", "noisegate": "noisegate"}[kind]
             node = {"type": "builtin", "label": label}
-            ports.append((f"{name}:In", f"{name}:Out"))
-        nodes.append({**node, "name": name, "control": controls})
-    common = {"audio.rate": 48000, "audio.channels": 1, "audio.position": ["MONO"], "node.autoconnect": False}
+            filter_inputs, filter_outputs = ("In",), ("Out",)
+        filtered_level = 1 if entry["enabled"] else 0
+        nodes += [
+            {"type": "builtin", "label": "copy", "name": f"{name}_input"},
+            {**node, "name": name, "control": controls},
+            {"type": "builtin", "label": "mixer", "name": f"{name}_switch",
+             "control": {"Gain 1": filtered_level, "Gain 2": 1 - filtered_level}},
+        ]
+        internal_links += [{"output": f"{name}_input:Out", "input": f"{name}:{port}"} for port in filter_inputs]
+        filter_output = f"{name}:{filter_outputs[0]}"
+        if len(filter_outputs) > 1:
+            nodes.append({"type": "builtin", "label": "mixer", "name": f"{name}_join",
+                          "control": {f"Gain {channel}": 1 / len(filter_outputs)
+                                      for channel in range(1, len(filter_outputs) + 1)}})
+            internal_links += [{"output": f"{name}:{port}", "input": f"{name}_join:In {channel}"}
+                               for channel, port in enumerate(filter_outputs, 1)]
+            filter_output = f"{name}_join:Out"
+        internal_links += [{"output": filter_output, "input": f"{name}_switch:In 1"},
+                           {"output": f"{name}_input:Out", "input": f"{name}_switch:In 2"}]
+        ports.append((f"{name}_input:In", f"{name}_switch:Out"))
+    if not ports:
+        nodes.append({"type": "builtin", "label": "copy", "name": "empty_switch"})
+        ports.append(("empty_switch:In", "empty_switch:Out"))
+    common = {"audio.rate": 48000, "audio.channels": 2 if is_app else 1,
+              "audio.position": ["FL", "FR"] if is_app else ["MONO"], "node.autoconnect": False}
     module = {
-        "node.description": f"{mic_label} (filtered)",
+        "node.description": f"{source_label} (filtered)",
         "filter.graph": {
             "nodes": nodes,
             "links": internal_links + [{"output": previous_ports[1], "input": next_ports[0]}
                                        for previous_ports, next_ports in zip(ports, ports[1:])],
             "inputs": [ports[0][0]], "outputs": [ports[-1][1]],
         },
-        "capture.props": {**common, "node.name": capture_name(item_id), "node.passive": True},
-        "playback.props": {**common, "node.name": filtered_name(item_id)},
+        "capture.props": {**common, "node.name": capture_name(item_id), "node.passive": not is_app},
+        "playback.props": {**common, "node.name": filtered_name(item_id), "node.passive": is_app},
     }
     modules = [{"name": f"libpipewire-module-{name}"} for name in ("protocol-native", "client-node", "adapter")]
     modules.append({"name": "libpipewire-module-filter-chain", "args": module})
-    CONFIGS.mkdir(parents=True, exist_ok=True)
-    config_path(item_id).write_text(
+    write_file(
+        config_path(item_id),
         'context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }\n'
         f"context.modules = {json.dumps(modules, indent=2)}\n")
 
@@ -278,22 +328,22 @@ def systemctl(*arguments):
     subprocess.run(["systemctl", "--user", *arguments], check=True, capture_output=True, text=True, timeout=20)
 
 
-def apply(item_id, mic_label, item_filters):
-    """Runs the enabled filters in a user service that outlives PipeMixer and starts at login."""
+def apply(item_id, source_label, item_filters, is_app):
+    """Runs the filters in a user service that outlives PipeMixer and starts at login."""
     service = f"pipemixer-filter@{item_id}.service"
-    if not any(entry["enabled"] for entry in item_filters):
+    if not item_filters:
         if config_path(item_id).exists():
             systemctl("disable", "--now", service)
             config_path(item_id).unlink()
         return
-    write_config(item_id, mic_label, item_filters)
+    write_config(item_id, source_label, item_filters, is_app)
     unit_text = (
         "[Unit]\nStartLimitIntervalSec=0\nAfter=pipewire.service\nPartOf=pipewire.service\n\n"
-        "[Service]\nExecStart=/usr/bin/env pipewire -c %h/.config/pipemixer/filters/%i.conf\nRestart=on-failure\n\n"
+        f"[Service]\nExecStart=/usr/bin/env pipewire -c %h/{CONFIGS.relative_to(Path.home())}/%i.conf\n"
+        "Restart=on-failure\n\n"
         "[Install]\nWantedBy=pipewire.service\n")
     if not UNIT.exists() or UNIT.read_text() != unit_text:
-        UNIT.parent.mkdir(parents=True, exist_ok=True)
-        UNIT.write_text(unit_text)
+        write_file(UNIT, unit_text)
         systemctl("daemon-reload")
     if not (UNIT.parent / "pipewire.service.wants" / service).is_symlink():
         systemctl("enable", service)

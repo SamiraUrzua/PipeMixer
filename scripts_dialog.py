@@ -1,16 +1,20 @@
 import uuid
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QHBoxLayout, QKeySequenceEdit, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QHBoxLayout, QKeySequenceEdit, QLineEdit, QListWidget,
+                               QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
 import filters
 from scripts import find_filter
 
-ACTION_LABELS = {"mute": "Mute", "volume": "Volume", "filter": "Filter", "connection": "Source under an output",
-                 "default": "Set default device", "delay": "Delay"}
+ACTION_LABELS = {"mute": "Mute", "volume": "Volume", "filter": "Filter", "setting": "Filter setting",
+                 "save": "Save filter settings", "restore": "Restore filter settings",
+                 "connection": "Source under an output", "sound": "Play sound", "default": "Set default device",
+                 "delay": "Delay"}
+FILTER_ACTIONS = ("filter", "setting", "save", "restore")
 SWITCH_LABELS = {"on": "On", "off": "Off", "toggle": "Toggle"}
 VOLUME_LABELS = {"set": "Set to", "up": "Raise by", "down": "Lower by"}
 
@@ -19,12 +23,34 @@ def describe(store, action):
     kind = action["type"]
     if kind == "delay":
         return f"Wait {action['value']:g} s"
+    if kind == "sound":
+        output_names = ", ".join(
+            store.outputs[output_id]["display_name"] if output_id in store.outputs else "Missing device"
+            for output_id in action["outputs"]
+        )
+        waiting = ", wait until it ends" if action["wait"] else ""
+        return f"Play {Path(action['path']).name} on {output_names} at {action['value']:g}%{waiting}"
     item = store.items.get(action["item"])
     name = item["display_name"] if item else "Missing device"
     if kind == "default":
         return f"Set default: {name}"
     if kind == "volume":
         return f"Volume, {name}: {VOLUME_LABELS[action['mode']].lower()} {action['value']:g}%"
+    if kind == "setting":
+        entry = find_filter(item.get("filters", []) if item else [], action["filter"])
+        title, control_definitions = filters.filter_definition(entry["type"] if entry else None)
+        for control_definition in control_definitions:
+            if control_definition[0] == action["control"]:
+                scale, decimals = filters.display_format(entry["type"], control_definition)
+                return (f"{title} on {name}: {control_definition[1]} to {action['value'] * scale:.{decimals}f} "
+                        f"over {action['duration']:g} s")
+        return f"{title} on {name}: {action['control']}"
+    if kind in ("save", "restore"):
+        entry = find_filter(item.get("filters", []) if item else [], action["filter"])
+        title, _ = filters.filter_definition(entry["type"] if entry else None)
+        if kind == "save":
+            return f"Save {title} on {name}"
+        return f"Restore {title} on {name} over {action['duration']:g} s"
     mode = SWITCH_LABELS[action["mode"]]
     if kind == "filter":
         entry = find_filter(item.get("filters", []) if item else [], action["filter"])
@@ -51,10 +77,38 @@ class ActionDialog(QDialog):
         self.setWindowTitle("Step")
         self.setMinimumWidth(380)
         self.form = QFormLayout(self)
-        self.kind_box, self.device_box, self.target_box, self.mode_box = (QComboBox() for _ in range(4))
-        self.value_field = QDoubleSpinBox()
+        self.value_scale = 1
+        self.kind_box, self.device_box, self.target_box, self.control_box, self.mode_box = (
+            QComboBox() for _ in range(5)
+        )
+        self.value_field, self.duration_field = QDoubleSpinBox(), QDoubleSpinBox()
+        self.duration_field.setRange(0, 3600)
+        self.duration_field.setSuffix(" s")
+        self.path_field = QLineEdit()
+        self.path_field.setReadOnly(True)
+        self.path_field.setPlaceholderText("No file chosen")
+        choose_button = QPushButton("Choose\u2026")
+        choose_button.setAutoDefault(False)
+        choose_button.clicked.connect(self.choose_sound)
+        self.sound_row = QWidget()
+        sound_layout = QHBoxLayout(self.sound_row)
+        sound_layout.setContentsMargins(0, 0, 0, 0)
+        sound_layout.addWidget(self.path_field, 1)
+        sound_layout.addWidget(choose_button)
+        self.outputs_list = QListWidget()
+        self.outputs_list.setMaximumHeight(160)
+        for output_id, output in store.outputs.items():
+            list_item = QListWidgetItem(output["display_name"])
+            list_item.setData(Qt.ItemDataRole.UserRole, output_id)
+            list_item.setFlags(list_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            is_chosen = bool(action) and output_id in action.get("outputs", [])
+            list_item.setCheckState(Qt.CheckState.Checked if is_chosen else Qt.CheckState.Unchecked)
+            self.outputs_list.addItem(list_item)
+        self.wait_box = QCheckBox("Wait until it ends before the next step")
         for label, widget in (("Action", self.kind_box), ("Device", self.device_box), ("Target", self.target_box),
-                              ("Do", self.mode_box), ("Value", self.value_field)):
+                              ("Setting", self.control_box), ("Do", self.mode_box), ("Sound", self.sound_row),
+                              ("Outputs", self.outputs_list), ("Value", self.value_field),
+                              ("Duration", self.duration_field), ("", self.wait_box)):
             self.form.addRow(label, widget)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
@@ -64,21 +118,28 @@ class ActionDialog(QDialog):
             self.kind_box.addItem(label, kind)
         self.kind_box.currentIndexChanged.connect(self.fill)
         self.device_box.currentIndexChanged.connect(self.fill_targets)
+        self.target_box.currentIndexChanged.connect(self.fill_controls)
+        self.control_box.currentIndexChanged.connect(self.fill_value)
+        self.outputs_list.itemChanged.connect(self.update_ok_button)
         if action:
             self.kind_box.setCurrentIndex(self.kind_box.findData(action["type"]))
         self.fill()
         if action:
             for combo_box, key in ((self.device_box, "item"), (self.target_box, "output" if "output" in action else "filter"),
-                                   (self.mode_box, "mode")):
+                                   (self.control_box, "control"), (self.mode_box, "mode")):
                 combo_box.setCurrentIndex(combo_box.findData(action.get(key)))
-            self.value_field.setValue(action.get("value", 0))
+            self.value_field.setValue(action.get("value", 0) * self.value_scale)
+            self.duration_field.setValue(action.get("duration", 1))
+            self.path_field.setText(action.get("path", ""))
+            self.wait_box.setChecked(action.get("wait", False))
+            self.update_ok_button()
 
     def fill(self):
         kind = self.kind_box.currentData()
         self.device_box.blockSignals(True)
         self.device_box.clear()
         for item_id, item in self.store.items.items():
-            if kind == "filter" and not item.get("filters"):
+            if kind in FILTER_ACTIONS and not item.get("filters"):
                 continue
             if kind == "connection" and not any(
                 connection["source_id"] == item_id for connection in self.store.connections
@@ -89,19 +150,30 @@ class ActionDialog(QDialog):
         self.mode_box.clear()
         for mode, label in (VOLUME_LABELS if kind == "volume" else SWITCH_LABELS).items():
             self.mode_box.addItem(label, mode)
+        self.value_scale = 1
+        self.value_field.setDecimals(2)
+        self.value_field.setSingleStep(1)
         self.value_field.setRange(0, 3600 if kind == "delay" else 150)
         self.value_field.setSuffix(" s" if kind == "delay" else " %")
         self.value_field.setValue(5 if kind == "delay" else 100)
-        self.form.setRowVisible(self.device_box, kind != "delay")
-        self.form.setRowVisible(self.target_box, kind in ("filter", "connection"))
-        self.form.setRowVisible(self.mode_box, kind not in ("delay", "default"))
-        self.form.setRowVisible(self.value_field, kind in ("delay", "volume"))
+        self.duration_field.setValue(0 if kind == "restore" else 1)
+        self.form.setRowVisible(self.device_box, kind not in ("delay", "sound"))
+        self.form.setRowVisible(self.target_box, kind in (*FILTER_ACTIONS, "connection"))
+        self.form.setRowVisible(self.control_box, kind == "setting")
+        self.form.setRowVisible(self.mode_box, kind in ("mute", "volume", "filter", "connection"))
+        self.form.setRowVisible(self.sound_row, kind == "sound")
+        self.form.setRowVisible(self.outputs_list, kind == "sound")
+        self.form.setRowVisible(self.value_field, kind in ("delay", "volume", "setting", "sound"))
+        self.form.setRowVisible(self.duration_field, kind in ("setting", "restore"))
+        self.form.setRowVisible(self.wait_box, kind == "sound")
         self.fill_targets()
+        self.adjustSize()
 
     def fill_targets(self):
         kind, item_id = self.kind_box.currentData(), self.device_box.currentData()
+        self.target_box.blockSignals(True)
         self.target_box.clear()
-        if kind == "filter" and item_id:
+        if kind in FILTER_ACTIONS and item_id:
             for number, entry in enumerate(self.store.items[item_id]["filters"], 1):
                 self.target_box.addItem(f"{number}. {filters.filter_definition(entry['type'])[0]}", entry["id"])
         elif kind == "connection":
@@ -109,20 +181,77 @@ class ActionDialog(QDialog):
                 if connection["source_id"] == item_id:
                     output_id = connection["output_id"]
                     self.target_box.addItem(self.store.items[output_id]["display_name"], output_id)
-        ready = kind == "delay" or (item_id and (kind not in ("filter", "connection") or self.target_box.count()))
+        self.target_box.blockSignals(False)
+        self.fill_controls()
+
+    def fill_controls(self):
+        self.control_box.blockSignals(True)
+        self.control_box.clear()
+        if self.kind_box.currentData() == "setting" and self.target_box.currentIndex() >= 0:
+            entry = find_filter(self.store.items[self.device_box.currentData()]["filters"], self.target_box.currentData())
+            for control, label, *_ in filters.filter_definition(entry["type"])[1]:
+                self.control_box.addItem(label, control)
+        self.control_box.blockSignals(False)
+        self.fill_value()
+
+    def fill_value(self):
+        if self.control_box.currentIndex() >= 0:
+            entry = find_filter(self.store.items[self.device_box.currentData()]["filters"], self.target_box.currentData())
+            control_definition = filters.filter_definition(entry["type"])[1][self.control_box.currentIndex()]
+            control, _, low, high, default = control_definition
+            self.value_scale, decimals = filters.display_format(entry["type"], control_definition)
+            self.value_field.setSuffix("")
+            self.value_field.setDecimals(decimals)
+            self.value_field.setSingleStep(10 ** -decimals)
+            self.value_field.setRange(low * self.value_scale, high * self.value_scale)
+            self.value_field.setValue(entry["values"].get(control, default) * self.value_scale)
+        self.update_ok_button()
+
+    def choose_sound(self):
+        sound_path, _ = QFileDialog.getOpenFileName(
+            self, "Choose a sound", str(Path(self.path_field.text()).parent) if self.path_field.text() else str(Path.home()),
+            "Sounds (*.wav *.flac *.ogg *.oga *.opus *.mp3 *.aiff *.aif);;All files (*)"
+        )
+        if sound_path:
+            self.path_field.setText(sound_path)
+            self.update_ok_button()
+
+    def chosen_outputs(self):
+        list_items = [self.outputs_list.item(row) for row in range(self.outputs_list.count())]
+        return [list_item.data(Qt.ItemDataRole.UserRole) for list_item in list_items
+                if list_item.checkState() == Qt.CheckState.Checked]
+
+    def update_ok_button(self):
+        kind = self.kind_box.currentData()
+        if kind == "delay":
+            ready = True
+        elif kind == "sound":
+            ready = self.path_field.text() and self.chosen_outputs()
+        else:
+            ready = (self.device_box.currentData()
+                     and (kind not in (*FILTER_ACTIONS, "connection") or self.target_box.currentIndex() >= 0)
+                     and (kind != "setting" or self.control_box.currentIndex() >= 0))
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(ready))
 
     def action(self):
         kind = self.kind_box.currentData()
         action = {"type": kind}
-        if kind != "delay":
+        if kind not in ("delay", "sound"):
             action["item"] = self.device_box.currentData()
-        if kind not in ("delay", "default"):
+        if kind in ("mute", "volume", "filter", "connection"):
             action["mode"] = self.mode_box.currentData()
-        if kind in ("delay", "volume"):
-            action["value"] = self.value_field.value()
-        if kind in ("filter", "connection"):
+        if kind in ("delay", "volume", "setting", "sound"):
+            action["value"] = round(self.value_field.value() / self.value_scale, 7)
+        if kind in (*FILTER_ACTIONS, "connection"):
             action["output" if kind == "connection" else "filter"] = self.target_box.currentData()
+        if kind == "setting":
+            action["control"] = self.control_box.currentData()
+        if kind in ("setting", "restore"):
+            action["duration"] = self.duration_field.value()
+        if kind == "sound":
+            action["path"] = self.path_field.text()
+            action["outputs"] = self.chosen_outputs()
+            action["wait"] = self.wait_box.isChecked()
         return action
 
 

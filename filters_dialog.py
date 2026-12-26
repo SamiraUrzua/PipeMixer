@@ -75,6 +75,7 @@ class FiltersDialog(QDialog):
         list_layout.addWidget(manage_button)
 
         self.settings_layout = QVBoxLayout()
+        self.control_fields = {}
         settings_pane = QFrame()
         settings_pane.setObjectName("section")
         settings_pane_layout = QHBoxLayout(settings_pane)
@@ -113,6 +114,7 @@ class FiltersDialog(QDialog):
         self.filter_list.model().rowsMoved.connect(self.reorder_filters, Qt.ConnectionType.QueuedConnection)
         manager.changed.connect(self.update_meter)
         manager.filters_failed.connect(self.show_failure)
+        manager.filter_values_changed.connect(self.show_current_values)
         self.finished.connect(self.close_meter)
         self.update_meter()
 
@@ -182,6 +184,7 @@ class FiltersDialog(QDialog):
         self.change_chain([entries_by_id[entry_id] for entry_id in ordered_ids], self.filter_list.currentRow())
 
     def show_settings(self, row):
+        self.control_fields = {}
         while self.settings_layout.count():
             previous_panel = self.settings_layout.takeAt(0).widget()
             previous_panel.hide()
@@ -198,27 +201,9 @@ class FiltersDialog(QDialog):
 
         panel = QWidget()
         form = QFormLayout(panel)
-        for control, label, low, high, default in filters.FILTERS[entry["type"]][1]:
-            if control.endswith("(s)") and label.endswith("(ms)"):
-                scale = 1000
-            elif control.endswith("Threshold") and label.endswith("(%)"):
-                scale = 100
-            else:
-                scale = 1
-            displayed_span = (high - low) * scale
-            is_integer_control = (entry["type"].startswith("swh_")
-                                  and all(isinstance(bound, int) for bound in (low, high, default)))
-            if is_integer_control:
-                decimals = 0
-            elif displayed_span <= 2:
-                decimals = 3
-            elif displayed_span <= 20:
-                decimals = 2
-            elif displayed_span <= 1000:
-                decimals = 1
-            else:
-                decimals = 0
-
+        for control_definition in filters.FILTERS[entry["type"]][1]:
+            control, label, low, high, default = control_definition
+            scale, decimals = filters.display_format(entry["type"], control_definition)
             current_value = entry["values"].get(control, default)
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(0, STEPS)
@@ -243,6 +228,7 @@ class FiltersDialog(QDialog):
 
             slider.valueChanged.connect(slider_moved)
             number_field.valueChanged.connect(number_changed)
+            self.control_fields[control] = (number_field, slider, low, high, scale, default)
             control_row = QHBoxLayout()
             control_row.addWidget(number_field)
             control_row.addWidget(slider, 1)
@@ -272,10 +258,20 @@ class FiltersDialog(QDialog):
         if item["filters"] is not self.chain:
             self.chain = item["filters"]
             self.fill(max(self.filter_list.currentRow(), 0))
-        self.meter_label.setText("Filtered level" if self.manager.has_active_filters(self.item_id) else "Mic level")
+        self.show_current_values()
+        self.meter_label.setText("Filtered level" if self.manager.has_active_filters(self.item_id) else "Unfiltered level")
         target = self.manager.meter_target(self.item_id)
         self.meter.set_target(target)
         self.spectrum.set_target(target)
+
+    def show_current_values(self):
+        for control, (number_field, slider, low, high, scale, default) in self.control_fields.items():
+            value = self.chain[self.filter_list.currentRow()]["values"].get(control, default)
+            if number_field.value() == round(value * scale, number_field.decimals()):
+                continue
+            with QSignalBlocker(number_field), QSignalBlocker(slider):
+                number_field.setValue(value * scale)
+                slider.setValue(round((value - low) / (high - low) * STEPS))
 
     def show_failure(self, item_id, message):
         if item_id == self.item_id:
@@ -285,5 +281,6 @@ class FiltersDialog(QDialog):
     def close_meter(self):
         self.manager.changed.disconnect(self.update_meter)
         self.manager.filters_failed.disconnect(self.show_failure)
+        self.manager.filter_values_changed.disconnect(self.show_current_values)
         self.meter.set_target(None)
         self.spectrum.set_target(None)

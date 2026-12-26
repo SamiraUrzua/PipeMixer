@@ -127,6 +127,10 @@ class ManageFiltersDialog(QDialog):
             elif installing:
                 enabled_kinds = set(self.manager.store.data["enabled_filters"]) | set(familiar_kinds)
                 self.manager.store.set_setting("enabled_filters", sorted(enabled_kinds))
+                for item_id, item in self.manager.store.sources.items():
+                    if any(entry["type"] == package_kind or entry["type"].startswith(f"{package_kind}_")
+                           for entry in item.get("filters", [])):
+                        self.manager.update_filter_service(item_id, item["display_name"], item["filters"])
             self.refresh()
             if error is not None:
                 details = str(getattr(error, "stderr", None) or error)

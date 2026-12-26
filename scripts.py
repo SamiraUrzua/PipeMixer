@@ -1,6 +1,8 @@
 """Scripts: ordered actions, run by a hotkey or by hand."""
 from PySide6.QtCore import QObject, QTimer, Signal
 
+import filters
+
 MAXIMUM_VOLUME = 1.5
 
 
@@ -19,6 +21,7 @@ class ScriptRunner(QObject):
         super().__init__()
         self.manager = manager
         self.timers = {}
+        self.saved_settings = {}
 
     def run(self, script_id):
         for script in self.manager.store.data["scripts"]:
@@ -47,10 +50,21 @@ class ScriptRunner(QObject):
                     while actions and actions[0]["type"] == "filter" and actions[0]["item"] == action["item"]:
                         filter_actions.append(actions.pop(0))
                     self.switch_filters(action["item"], filter_actions)
+                elif action["type"] == "sound":
+                    process = self.manager.play_sound(action["path"], action["value"] / 100, action["outputs"])
+                    if action["wait"]:
+                        timer = self.timers[script_id] = QTimer(self)
+                        timer.setSingleShot(True)
+                        timer.timeout.connect(lambda: self.run_actions(script_id, actions))
+                        process.finished.connect(
+                            lambda *_: timer.start() if self.timers.get(script_id) is timer else None
+                        )
+                        return
                 else:
-                    self.perform(action)
+                    self.perform(script_id, action)
             except Exception as error:
                 self.failed.emit(str(getattr(error, "stderr", None) or error))
+        self.saved_settings.pop(script_id, None)
 
     def switch_filters(self, item_id, filter_actions):
         item = self.manager.store.items.get(item_id)
@@ -65,7 +79,7 @@ class ScriptRunner(QObject):
         if chain != current_chain:
             self.manager.set_filters(item_id, chain)
 
-    def perform(self, action):
+    def perform(self, script_id, action):
         manager, item_id, mode = self.manager, action["item"], action.get("mode")
         item = manager.store.items.get(item_id)
         if item is None:  # deleted devices are skipped
@@ -82,6 +96,34 @@ class ScriptRunner(QObject):
             elif mode == "down":
                 volume = current_volume - volume
             manager.set_volume(item_id, round(min(max(volume, 0), MAXIMUM_VOLUME), 2))
+        elif action["type"] == "setting":
+            entry = find_filter(item.get("filters", []), action["filter"])
+            if entry is None:
+                return
+            for control, _, _, _, default in filters.filter_definition(entry["type"])[1]:
+                if control == action["control"]:
+                    current_value = entry["values"].get(control, default)
+                    manager.ramp_filter(
+                        item_id, entry["id"], control, current_value, action["value"], action["duration"]
+                    )
+        elif action["type"] in ("save", "restore"):
+            entry = find_filter(item.get("filters", []), action["filter"])
+            if entry is None:
+                return
+            current_values = {
+                control: entry["values"].get(control, default)
+                for control, _, _, _, default in filters.filter_definition(entry["type"])[1]
+            }
+            saved_settings = self.saved_settings.setdefault(script_id, {})
+            if action["type"] == "save":
+                saved_settings.setdefault(entry["id"], current_values)
+            else:
+                saved_values = saved_settings.pop(entry["id"], {})
+                for control, current_value in current_values.items():
+                    if control in saved_values:
+                        manager.ramp_filter(
+                            item_id, entry["id"], control, current_value, saved_values[control], action["duration"]
+                        )
         elif action["type"] == "default":
             manager.set_default(item_id)
         elif action["type"] == "connection":

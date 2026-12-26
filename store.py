@@ -4,8 +4,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
-STORE_PATH = Path.home() / ".config" / "PipeMixer" / "store.json"
+CONFIG_DIRECTORY = Path.home() / ".config" / "pipemixer"
+STORE_PATH = CONFIG_DIRECTORY / "store.json"
 SAVE_DELAY_MILLISECONDS = 1000
+
+
+def write_file(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    temporary_path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    temporary_path.replace(path)
 
 
 class Store:
@@ -142,7 +150,4 @@ class Store:
 
     def save(self):
         self.save_timer.stop()
-        STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = STORE_PATH.with_suffix(".tmp")
-        temporary_path.write_text(json.dumps(self.data, indent=2))
-        temporary_path.replace(STORE_PATH)
+        write_file(STORE_PATH, json.dumps(self.data, indent=2))

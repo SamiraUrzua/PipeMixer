@@ -78,43 +78,41 @@ class DeviceWidget(DraggableFrame):
         self.level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
         card_layout.addWidget(self.level_block)
 
-        self.section_toggle = None
-        if self.is_output or not self.store.sources[item_id]["is_app"]:
-            self.section_title = "Sources" if self.is_output else "Filters"
-            self.section_open_key = "sources_open" if self.is_output else "filters_open"
+        self.section_title = "Sources" if self.is_output else "Filters"
+        self.section_open_key = "sources_open" if self.is_output else "filters_open"
 
-            section_row = QHBoxLayout()
-            self.section_toggle = QToolButton()
-            self.section_toggle.setObjectName("sourcesToggle")
-            self.section_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            self.section_toggle.clicked.connect(self.toggle_section)
+        section_row = QHBoxLayout()
+        self.section_toggle = QToolButton()
+        self.section_toggle.setObjectName("sourcesToggle")
+        self.section_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.section_toggle.clicked.connect(self.toggle_section)
 
-            if self.is_output:
-                section_button = QPushButton("+ Connect")
-                section_button.setObjectName("connectSourcesButton")
-                self.sources_menu = QMenu(self)
-                self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
-                section_button.setMenu(self.sources_menu)
-            else:
-                section_button = QPushButton("Filters")
-                section_button.setObjectName("filtersButton")
-                section_button.clicked.connect(
-                    lambda: FiltersDialog.open_for(self.pipewire_manager, self.item_id, self.window())
-                )
-            section_button.setProperty("role", "card")
-            self.section_button = section_button
+        if self.is_output:
+            section_button = QPushButton("+ Connect")
+            section_button.setObjectName("connectSourcesButton")
+            self.sources_menu = QMenu(self)
+            self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
+            section_button.setMenu(self.sources_menu)
+        else:
+            section_button = QPushButton("Filters")
+            section_button.setObjectName("filtersButton")
+            section_button.clicked.connect(
+                lambda: FiltersDialog.open_for(self.pipewire_manager, self.item_id, self.window())
+            )
+        section_button.setProperty("role", "card")
+        self.section_button = section_button
 
-            section_row.addWidget(self.section_toggle)
-            section_row.addStretch()
-            section_row.addWidget(section_button)
-            card_layout.addLayout(section_row)
+        section_row.addWidget(self.section_toggle)
+        section_row.addStretch()
+        section_row.addWidget(section_button)
+        card_layout.addLayout(section_row)
 
-            self.rows_container = ReorderContainer(None, self.move_row)
-            self.rows_container.setObjectName("connectedSources")
-            self.rows_layout = self.rows_container.cards_layout
-            self.rows_layout.setContentsMargins(0, 0, 0, 0)
-            self.rows_layout.setSpacing(4)
-            card_layout.addWidget(self.rows_container)
+        self.rows_container = ReorderContainer(None, self.move_row)
+        self.rows_container.setObjectName("connectedSources")
+        self.rows_layout = self.rows_container.cards_layout
+        self.rows_layout.setContentsMargins(0, 0, 0, 0)
+        self.rows_layout.setSpacing(4)
+        card_layout.addWidget(self.rows_container)
 
         self.refresh()
 
@@ -161,8 +159,7 @@ class DeviceWidget(DraggableFrame):
                 widget.style().unpolish(widget)
                 widget.style().polish(widget)
 
-        if self.section_toggle is not None:
-            self.refresh_rows(item, collapsed)
+        self.refresh_rows(item, collapsed)
 
     def refresh_level(self, item, adjustable, collapsed):
         volume, muted = item["volume"], bool(item["muted"])

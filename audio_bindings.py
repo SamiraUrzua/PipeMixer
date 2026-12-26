@@ -486,15 +486,19 @@ class PipewireConnection:
         if info.change_mask & NODE_CHANGE_MASK_STATE:
             self.on_node_state(info.id, info.state == NODE_STATE_RUNNING)
 
-    def set_filter_control(self, node_id, control_name, value):
-        encoded_name = control_name.encode() + b"\0"
-        padded_name = encoded_name.ljust((len(encoded_name) + 7) // 8 * 8, b"\0")
-        name_and_value = (
-            struct.pack("=II", len(encoded_name), SPA_TYPE_STRING)
-            + padded_name
-            + struct.pack("=IIfI", 4, SPA_TYPE_FLOAT, value, 0)
+    def set_filter_controls(self, node_id, controls):
+        names_and_values = b""
+        for control_name, value in controls.items():
+            encoded_name = control_name.encode() + b"\0"
+            padded_name = encoded_name.ljust((len(encoded_name) + 7) // 8 * 8, b"\0")
+            names_and_values += (
+                struct.pack("=II", len(encoded_name), SPA_TYPE_STRING)
+                + padded_name
+                + struct.pack("=IIfI", 4, SPA_TYPE_FLOAT, value, 0)
+            )
+        params_property = (
+            struct.pack("=IIII", PROP_PARAMS, 0, len(names_and_values), SPA_TYPE_STRUCT) + names_and_values
         )
-        params_property = struct.pack("=IIII", PROP_PARAMS, 0, len(name_and_value), SPA_TYPE_STRUCT) + name_and_value
         props_object = (
             struct.pack("=IIII", len(params_property) + 8, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_PROPS, PARAM_ID_PROPS)
             + params_property
