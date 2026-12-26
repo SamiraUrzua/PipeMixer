@@ -133,7 +133,7 @@ class FiltersDialog(QDialog):
         enabled_kinds = self.manager.store.data["enabled_filters"]
         for kind, (title, _) in filters.FILTERS.items():
             installed = kind not in filters.PLUGINS or filters.plugin_path(kind) is not None
-            usable = kind != "noisegate" or filters.gate_available()
+            usable = filters.builtin_available(kind)
             if kind in enabled_kinds and installed and usable:
                 self.add_menu.addAction(title, lambda kind=kind: self.add_filter(kind))
 

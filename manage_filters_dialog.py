@@ -1,8 +1,10 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
 
 import filters
+
+FILTER_SOURCES = ("PipeWire", "RNNoise", "DeepFilterNet", "SWH")
 
 
 class ManageFiltersDialog(QDialog):
@@ -35,9 +37,16 @@ class ManageFiltersDialog(QDialog):
         self.search_field.setPlaceholderText("Search filters")
         self.search_field.setClearButtonEnabled(True)
         self.search_field.textChanged.connect(self.show_matches)
+        self.source_box = QComboBox()
+        self.source_box.addItem("All sources")
+        self.source_box.addItems(FILTER_SOURCES)
+        self.source_box.currentIndexChanged.connect(self.show_matches)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.search_field, 1)
+        search_row.addWidget(self.source_box)
         self.filter_list = QListWidget()
         self.filter_list.itemChanged.connect(self.save_choice)
-        filters_layout.addWidget(self.search_field)
+        filters_layout.addLayout(search_row)
         filters_layout.addWidget(self.filter_list)
 
         close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -62,10 +71,10 @@ class ManageFiltersDialog(QDialog):
         enabled_kinds = self.manager.store.data["enabled_filters"]
         self.filter_list.blockSignals(True)
         self.filter_list.clear()
-        for kind, (title, _) in filters.FILTERS.items():
+        for kind, (title, _) in sorted(filters.FILTERS.items(), key=lambda item: item[0] not in enabled_kinds):
             missing_plugin = kind in filters.PLUGINS and filters.plugin_path(kind) is None
-            missing_gate = kind == "noisegate" and not filters.gate_available()
-            if missing_plugin or missing_gate:
+            missing_builtin = not filters.builtin_available(kind)
+            if missing_plugin or missing_builtin:
                 continue
             list_item = QListWidgetItem(title)
             list_item.setData(Qt.ItemDataRole.UserRole, kind)
@@ -73,12 +82,15 @@ class ManageFiltersDialog(QDialog):
             list_item.setCheckState(Qt.CheckState.Checked if kind in enabled_kinds else Qt.CheckState.Unchecked)
             self.filter_list.addItem(list_item)
         self.filter_list.blockSignals(False)
-        self.show_matches(self.search_field.text())
+        self.show_matches()
 
-    def show_matches(self, search_text):
+    def show_matches(self):
+        search_text = self.search_field.text().casefold()
+        source_suffix = f"({self.source_box.currentText()})" if self.source_box.currentIndex() > 0 else ""
         for row in range(self.filter_list.count()):
             list_item = self.filter_list.item(row)
-            list_item.setHidden(search_text.casefold() not in list_item.text().casefold())
+            title = list_item.text()
+            list_item.setHidden(search_text not in title.casefold() or not title.endswith(source_suffix))
 
     def save_choice(self, list_item):
         enabled_kinds = set(self.manager.store.data["enabled_filters"])

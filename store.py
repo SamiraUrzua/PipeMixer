@@ -31,7 +31,8 @@ class Store:
             "close_to_tray": True,
             "offline_display": "normal",
             "enabled_filters": [
-                "rnnoise", "deepfilter", "gain", "highpass", "noisegate", "swh_gate", "swh_sc4m",
+                "rnnoise", "deepfilter", "gain", "highpass", "lowpass", "bandpass", "lowshelf", "highshelf", "peaking",
+                "notch", "delay", "dcblock", "zeroramp", "clamp", "noisegate", "swh_gate", "swh_sc4m",
                 "swh_fastLookaheadLimiter", "swh_mbeq", "swh_singlePara", "swh_gverb", "swh_pitchScale",
             ],
         }

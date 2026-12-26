@@ -16,6 +16,21 @@ PLUGINS = {
         "sha256": "2ca3205c2911d389604a826a240e745597d50252b5cab81c8248252b335e2236", "member": None,
     },
 }
+BUILTINS = {
+    "gain": {"label": "linear"},
+    "highpass": {"label": "bq_highpass"},
+    "lowpass": {"label": "bq_lowpass"},
+    "bandpass": {"label": "bq_bandpass"},
+    "lowshelf": {"label": "bq_lowshelf"},
+    "highshelf": {"label": "bq_highshelf"},
+    "peaking": {"label": "bq_peaking"},
+    "notch": {"label": "bq_notch"},
+    "noisegate": {"label": "noisegate", "version_dependent": True},
+    "delay": {"label": "delay", "config": {"max-delay": 1}},
+    "dcblock": {"label": "dcblock", "ports": ("In 1", "Out 1"), "version_dependent": True},
+    "zeroramp": {"label": "zeroramp", "version_dependent": True},
+    "clamp": {"label": "clamp"},
+}
 SWH_FILE_PATTERN = "*_[0-9][0-9][0-9][0-9].so"
 PACKAGES = {
     "rnnoise": ("RNNoise", "Light noise suppression for voice. GPL-3.0, installed for your user only.",
@@ -38,9 +53,29 @@ FILTERS = {
     "rnnoise": ("Noise suppression (RNNoise)", [("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
     "deepfilter": ("Noise suppression (DeepFilterNet)", [
         ("Attenuation Limit (dB)", "Max reduction (dB)", 0, 100, 60)]),
-    "gain": ("Gain", [("Mult", "Gain (dB)", -60, 30, 0)]),
-    "highpass": ("High-pass", [("Freq", "Cutoff (Hz)", 20, 500, 80)]),
-    "noisegate": ("Noise gate", [
+    "gain": ("Gain (PipeWire)", [("Mult", "Gain (dB)", -60, 30, 0)]),
+    "highpass": ("High-pass (PipeWire)", [
+        ("Freq", "Cutoff (Hz)", 20, 500, 80), ("Q", "Q", 0.1, 10, 0.71)]),
+    "lowpass": ("Low-pass (PipeWire)", [
+        ("Freq", "Cutoff (Hz)", 1000, 20000, 12000), ("Q", "Q", 0.1, 10, 0.71)]),
+    "bandpass": ("Band-pass (PipeWire)", [
+        ("Freq", "Center (Hz)", 100, 8000, 1000), ("Q", "Q", 0.1, 10, 0.71)]),
+    "lowshelf": ("Low shelf (PipeWire)", [
+        ("Freq", "Frequency (Hz)", 20, 1000, 150), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 0.71)]),
+    "highshelf": ("High shelf (PipeWire)", [
+        ("Freq", "Frequency (Hz)", 1000, 16000, 6000), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 0.71)]),
+    "peaking": ("Peaking EQ (PipeWire)", [
+        ("Freq", "Center (Hz)", 20, 20000, 1000), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 1)]),
+    "notch": ("Notch (PipeWire)", [
+        ("Freq", "Center (Hz)", 20, 16000, 50), ("Q", "Q", 1, 50, 10)]),
+    "delay": ("Delay (PipeWire)", [("Delay (s)", "Delay (ms)", 0, 1, 0.1)]),
+    "dcblock": ("DC blocker (PipeWire)", [("R", "Bass kept (R)", 0.9, 0.999, 0.995)]),
+    "zeroramp": ("Click smoothing (PipeWire)", [
+        ("Gap (s)", "Shortest silence (ms)", 0.0001, 0.02, 0.000666),
+        ("Duration (s)", "Fade (ms)", 0.0001, 0.02, 0.000666)]),
+    "clamp": ("Hard clip (PipeWire)", [
+        ("Min", "Negative limit", -1, 0, -0.9), ("Max", "Positive limit", 0, 1, 0.9)]),
+    "noisegate": ("Noise gate (PipeWire)", [
         ("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04), ("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
         ("Attack (s)", "Attack (ms)", 0, 0.5, 0.005), ("Hold (s)", "Hold (ms)", 0, 1, 0.05),
         ("Release (s)", "Release (ms)", 0, 1, 0.01)]),
@@ -141,7 +176,7 @@ def load_swh_plugins():
 
     for title, kind, plugin, controls in sorted(discovered, key=lambda item: item[0].lower()):
         PLUGINS[kind] = plugin
-        FILTERS[kind] = (title, controls)
+        FILTERS[kind] = (f"{title} (SWH)", controls)
 
 
 load_swh_plugins()
@@ -164,8 +199,10 @@ def filter_definition(kind):
 
 
 @functools.cache
-def gate_available():
-    return any(b"noisegate" in path.read_bytes()
+def builtin_available(kind):
+    if not BUILTINS.get(kind, {}).get("version_dependent"):
+        return True
+    return any(BUILTINS[kind]["label"].encode() in path.read_bytes()
                for pattern in ("lib*/spa-0.2/filter-graph", "lib*/*/spa-0.2/filter-graph")
                for path in Path("/usr").glob(f"{pattern}/libspa-filter-graph-plugin-builtin.so"))
 
@@ -278,9 +315,12 @@ def write_config(item_id, source_label, item_filters, is_app):
             filter_inputs = plugin.get("stereo_inputs", plugin["ports"][:1])
             filter_outputs = plugin.get("stereo_outputs", plugin["ports"][1:])
         else:
-            label = {"gain": "linear", "highpass": "bq_highpass", "noisegate": "noisegate"}[kind]
-            node = {"type": "builtin", "label": label}
-            filter_inputs, filter_outputs = ("In",), ("Out",)
+            builtin = BUILTINS[kind]
+            node = {"type": "builtin", "label": builtin["label"]}
+            if "config" in builtin:
+                node["config"] = builtin["config"]
+            input_port, output_port = builtin.get("ports", ("In", "Out"))
+            filter_inputs, filter_outputs = (input_port,), (output_port,)
         filtered_level = 1 if entry["enabled"] else 0
         nodes += [
             {"type": "builtin", "label": "copy", "name": f"{name}_input"},
