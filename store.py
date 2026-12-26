@@ -14,6 +14,7 @@ class Store:
             "sources": {},
             "outputs": {},
             "connections": [],
+            "scripts": [],
             "window_size": None,
             "filters_window_size": None,
             "filters_meter_height": None,
@@ -29,10 +30,17 @@ class Store:
         if STORE_PATH.exists():
             self.data.update(json.loads(STORE_PATH.read_text()))
 
+        # Scripts refer to filters by ID, so every filter needs one
+        missing = [e for item in self.items.values() for e in item.get("filters", []) if "id" not in e]
+        for entry in missing:
+            entry["id"] = str(uuid.uuid4())
+
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(SAVE_DELAY_MILLISECONDS)
         self.save_timer.timeout.connect(self.save)
+        if missing:
+            self.save_later()
 
     @property
     def sources(self):

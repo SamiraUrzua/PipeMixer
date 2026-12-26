@@ -6,12 +6,15 @@ from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon, QRegion
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 
+import hotkeys
 from card_controls import ReorderContainer
 from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
 from filters_dialog import FiltersDialog
 from manage_filters_dialog import ManageFiltersDialog
 from pipewire_manager import SOURCE_MEDIA_CLASSES
+from scripts import ScriptRunner
+from scripts_dialog import ScriptsDialog
 from x11_window_watcher import X11WindowWatcher
 
 
@@ -58,6 +61,7 @@ class MainWindow(QMainWindow):
             )
             offline_display_group.addAction(offline_action)
         settings_menu.addAction("Manage filters\u2026").triggered.connect(self.manage_filters)
+        settings_menu.addAction("Scripts and hotkeys\u2026").triggered.connect(self.edit_scripts)
         settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
 
         QApplication.setQuitOnLastWindowClosed(False)
@@ -120,6 +124,13 @@ class MainWindow(QMainWindow):
         pipewire_manager.changed.connect(self.refresh)
         self.refresh()
 
+        self.script_runner = ScriptRunner(pipewire_manager)
+        self.hotkeys = hotkeys.create()
+        self.hotkeys.activated.connect(self.script_runner.run)
+        self.script_runner.failed.connect(self.report)
+        self.hotkeys.failed.connect(self.report)
+        self.bind_hotkeys()
+
     def refresh(self):
         store = self.pipewire_manager.store
         self.tray_icon.setVisible(store.data["close_to_tray"])
@@ -150,6 +161,19 @@ class MainWindow(QMainWindow):
                 )
 
         QTimer.singleShot(0, self.equalize_columns)
+
+    def report(self, message):
+        print(message)
+        self.tray_icon.showMessage("PipeMixer", message)
+
+    def bind_hotkeys(self):
+        self.hotkeys.bind([(s["id"], s["name"], s["hotkey"])
+                           for s in self.pipewire_manager.store.data["scripts"] if s["hotkey"]])
+
+    def edit_scripts(self):
+        self.hotkeys.bind([])  # released so that the editor can record them
+        ScriptsDialog(self.pipewire_manager.store, self.script_runner, self).exec()
+        self.bind_hotkeys()
 
     def manage_filters(self):
         ManageFiltersDialog(self.pipewire_manager, self).exec()

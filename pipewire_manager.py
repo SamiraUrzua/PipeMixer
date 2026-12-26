@@ -438,8 +438,7 @@ class PipewireManager(QObject):
 
     def set_volume(self, item_id, volume):
         node_ids = self.nodes_for_item(item_id) if self.is_port_active(item_id) else []
-        if not node_ids:
-            self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
+        self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
         for node_id in node_ids:
             self.restore_deadlines.pop(node_id, None)
             subprocess.run(["wpctl", "set-volume", str(node_id), str(volume)], check=True)
@@ -447,8 +446,7 @@ class PipewireManager(QObject):
 
     def set_mute(self, item_id, muted):
         node_ids = self.nodes_for_item(item_id) if self.is_port_active(item_id) else []
-        if not node_ids:
-            self.store.set_volume_state(item_id, self.store.items[item_id]["volume"], muted)
+        self.store.set_volume_state(item_id, self.store.items[item_id]["volume"], muted)
         for node_id in node_ids:
             self.restore_deadlines.pop(node_id, None)
             subprocess.run(["wpctl", "set-mute", str(node_id), "1" if muted else "0"], check=True)

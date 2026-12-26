@@ -1,4 +1,5 @@
 import subprocess
+import uuid
 
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
@@ -184,7 +185,7 @@ class FiltersDialog(QDialog):
 
     def add(self, kind):
         values = {control: default for control, _, _, _, default in filters.FILTERS[kind][1]}
-        self.change([*self.chain, {"type": kind, "enabled": True, "values": values}], len(self.chain))
+        self.change([*self.chain, {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}], len(self.chain))
 
     def remove(self):
         row = self.list.currentRow()
