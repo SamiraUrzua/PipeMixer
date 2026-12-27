@@ -9,6 +9,9 @@ MAXIMUM_VOLUME = MAXIMUM_VOLUME_PERCENT / 100
 SWITCH_LABELS = {"on": "On", "off": "Off", "toggle": "Toggle"}
 VOLUME_LABELS = {"set": "Set to", "up": "Raise by", "down": "Lower by"}
 MEDIA_LABELS = {"pause": "Pause", "play": "Play", "toggle": "Toggle"}
+DEFAULT_SPEAKERS = "default_sink"
+DEFAULT_MICROPHONE = "default_source"
+DEFAULT_DEVICES = {DEFAULT_SPEAKERS: "Default speakers", DEFAULT_MICROPHONE: "Default mic"}
 
 
 def switched(mode, current):
@@ -20,6 +23,7 @@ class ScriptAction:
     label = ""
     fields = ()
     target_key = None
+    default_devices = ()
     mode_labels = SWITCH_LABELS
     value_maximum = MAXIMUM_VOLUME_PERCENT
     value_suffix = " %"
@@ -31,7 +35,13 @@ class ScriptAction:
         self.settings = settings
         self.item_id = settings.get("item")
         self.item = store.items.get(self.item_id)
-        self.device_name = self.item["display_name"] if self.item else "Missing device"
+        self.device_name = self.name_of(self.item_id)
+
+    def name_of(self, item_id):
+        if item_id in DEFAULT_DEVICES:
+            return DEFAULT_DEVICES[item_id]
+        item = self.store.items.get(item_id)
+        return item["display_name"] if item else "Missing device"
 
     @classmethod
     def available_targets(cls, store, item_id):
@@ -52,6 +62,7 @@ class MuteAction(ScriptAction):
     kind = "mute"
     label = "Mute"
     fields = ("device", "mode")
+    default_devices = (DEFAULT_SPEAKERS, DEFAULT_MICROPHONE)
 
     def describe(self):
         return f"Mute {self.device_name}: {self.mode_labels[self.settings['mode']]}"
@@ -64,6 +75,7 @@ class VolumeAction(ScriptAction):
     kind = "volume"
     label = "Volume"
     fields = ("device", "mode", "value")
+    default_devices = (DEFAULT_SPEAKERS, DEFAULT_MICROPHONE)
     mode_labels = VOLUME_LABELS
 
     def describe(self):
@@ -177,18 +189,25 @@ class ConnectionAction(ScriptAction):
     label = "Source under an output"
     fields = ("device", "target", "mode")
     target_key = "output"
+    default_devices = (DEFAULT_MICROPHONE,)
 
     @classmethod
     def available_targets(cls, store, item_id):
+        if item_id == DEFAULT_MICROPHONE:
+            output_ids = list(store.outputs)
+        else:
+            output_ids = [
+                connection["output_id"] for connection in store.connections if connection["source_id"] == item_id
+            ]
+        if not output_ids:
+            return []
         return [
-            (store.outputs[connection["output_id"]]["display_name"], connection["output_id"])
-            for connection in store.connections
-            if connection["source_id"] == item_id
+            (DEFAULT_DEVICES[DEFAULT_SPEAKERS], DEFAULT_SPEAKERS),
+            *((store.outputs[output_id]["display_name"], output_id) for output_id in output_ids),
         ]
 
     def describe(self):
-        output = self.store.outputs.get(self.settings["output"])
-        output_name = output["display_name"] if output else "Missing device"
+        output_name = self.name_of(self.settings["output"])
         return f"{self.device_name} under {output_name}: {self.mode_labels[self.settings['mode']]}"
 
     def run(self, manager, saved_settings):
@@ -207,10 +226,7 @@ class SoundAction(ScriptAction):
     fields = ("sound", "outputs", "value", "wait")
 
     def describe(self):
-        output_names = ", ".join(
-            self.store.outputs[output_id]["display_name"] if output_id in self.store.outputs else "Missing device"
-            for output_id in self.settings["outputs"]
-        )
+        output_names = ", ".join(self.name_of(output_id) for output_id in self.settings["outputs"])
         waiting = ", wait until it ends" if self.settings["wait"] else ""
         return f"Play {Path(self.settings['path']).name} on {output_names} at {self.settings['value']:g}%{waiting}"
 

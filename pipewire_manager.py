@@ -181,6 +181,14 @@ class PipewireManager(QObject):
         device_kind = "sink" if self.nodes[node_ids[0]]["media.class"] == "Audio/Sink" else "source"
         return self.default_node_names.get(device_kind) == self.store.items[item_id]["node_name"]
 
+    def default_item_id(self, device_kind):
+        for item_id in self.store.items:
+            if self.is_default(item_id):
+                media_class = self.nodes[self.nodes_for_item(item_id)[0]]["media.class"]
+                if (media_class == "Audio/Sink") == (device_kind == "sink"):
+                    return item_id
+        return None
+
     def is_relevant_node(self, properties):
         # A filter's input is a stream, but PipeMixer has to see it to link the mic to it
         is_filter_input = properties.get("node.name", "").startswith((filters.CAPTURE_NAME_PREFIX, METER_NAME_PREFIX))

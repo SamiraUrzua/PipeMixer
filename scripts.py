@@ -1,7 +1,7 @@
 """Scripts: ordered actions, run by a hotkey or by hand."""
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from script_actions import create_action
+from script_actions import DEFAULT_DEVICES, create_action
 
 
 class ScriptRunner(QObject):
@@ -55,7 +55,24 @@ class ScriptRunner(QObject):
         saved_settings = self.saved_settings.setdefault(script_id, {})
         while actions:
             try:
-                action = create_action(self.manager.store, actions.pop(0))
+                settings = dict(actions.pop(0))
+                default_item_ids = {
+                    default_device: self.manager.default_item_id(default_device.removeprefix("default_"))
+                    for default_device in DEFAULT_DEVICES
+                }
+                for key in ("item", "output"):
+                    default_device = settings.get(key)
+                    if default_device in DEFAULT_DEVICES:
+                        settings[key] = default_item_ids[default_device]
+                        if settings[key] is None:
+                            raise RuntimeError(
+                                f"{DEFAULT_DEVICES[default_device]}: that device is not in PipeMixer, add it first"
+                            )
+                if "outputs" in settings:
+                    settings["outputs"] = [
+                        default_item_ids.get(output_id, output_id) for output_id in settings["outputs"]
+                    ]
+                action = create_action(self.manager.store, settings)
                 if "device" in action.fields and action.item is None:  # deleted devices are skipped
                     continue
                 resume_signal = action.run(self.manager, saved_settings)

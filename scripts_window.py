@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 import filters
 from hotkeys import MODIFIER_MASK, MODIFIER_MASKS, USES_PORTAL
-from script_actions import SCRIPT_ACTIONS, create_action
+from script_actions import DEFAULT_DEVICES, DEFAULT_SPEAKERS, SCRIPT_ACTIONS, create_action
 
 MODIFIER_KEYS = (
     Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_Meta,
@@ -110,8 +110,9 @@ class ActionDialog(QDialog):
         sound_layout.addWidget(choose_button)
         self.outputs_list = QListWidget()
         self.outputs_list.setMaximumHeight(160)
-        for output_id, output in store.outputs.items():
-            list_item = QListWidgetItem(output["display_name"])
+        output_names = {output_id: output["display_name"] for output_id, output in store.outputs.items()}
+        for output_id, output_name in {DEFAULT_SPEAKERS: DEFAULT_DEVICES[DEFAULT_SPEAKERS], **output_names}.items():
+            list_item = QListWidgetItem(output_name)
             list_item.setData(Qt.ItemDataRole.UserRole, output_id)
             list_item.setFlags(list_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             is_chosen = bool(action) and output_id in action.get("outputs", [])
@@ -159,6 +160,8 @@ class ActionDialog(QDialog):
         action_class = self.action_class
         self.device_box.blockSignals(True)
         self.device_box.clear()
+        for default_device in action_class.default_devices:
+            self.device_box.addItem(DEFAULT_DEVICES[default_device], default_device)
         for item_id, item in self.store.items.items():
             if action_class.supports_item(self.store, item_id):
                 self.device_box.addItem(item["display_name"], item_id)
