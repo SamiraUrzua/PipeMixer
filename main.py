@@ -1,9 +1,16 @@
+import os
 import sys
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from remote_control import InstanceServer, run_command, show_running_instance
+
+if getattr(sys, "frozen", False):
+    original_library_path = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
+    os.environ.pop("LD_LIBRARY_PATH", None)
+    if original_library_path:
+        os.environ["LD_LIBRARY_PATH"] = original_library_path
 
 arguments = sys.argv[1:]
 if arguments and not arguments[0].startswith("-"):
