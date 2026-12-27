@@ -3,7 +3,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from filter_tables import (BUILTINS, FILTERS, PACKAGE_MANAGERS, PACKAGES, PLUGINS, SWH_TITLES, SYSTEM_PACKAGES,
-                           UNSUPPORTED_FILTERS)
+                           UNSUPPORTED_FILTERS, FilterControl)
 from store import CONFIG_DIRECTORY, write_file
 
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
@@ -107,7 +107,7 @@ def load_system_plugins():
                     else:
                         minimum, maximum, default = (round(number, 4) for number in (minimum, maximum, default))
                     if minimum < maximum:
-                        controls.append((port_name, control_label, minimum, maximum, default))
+                        controls.append(FilterControl(port_name, control_label, minimum, maximum, default))
 
             if not audio_inputs or not audio_outputs:
                 continue
@@ -163,18 +163,19 @@ def is_installed(kind):
     return kind in FILTERS and (kind not in PLUGINS or plugin_path(kind) is not None)
 
 
-def display_format(kind, control_definition):
-    control, label, low, high, default = control_definition
-    if control.endswith("(s)") and label.endswith("(ms)"):
+def display_format(kind, control):
+    if control.name.endswith("(s)") and control.label.endswith("(ms)"):
         scale = 1000
-    elif control.endswith("Threshold") and label.endswith("(%)"):
+    elif control.name.endswith("Threshold") and control.label.endswith("(%)"):
         scale = 100
     else:
         scale = 1
 
-    displayed_span = (high - low) * scale
+    displayed_span = (control.maximum - control.minimum) * scale
     from_system_package = kind.startswith(tuple(f"{package_kind}_" for package_kind in SYSTEM_PACKAGES))
-    if from_system_package and all(isinstance(bound, int) for bound in (low, high, default)):
+    if from_system_package and all(
+        isinstance(number, int) for number in (control.minimum, control.maximum, control.default)
+    ):
         decimals = 0
     elif displayed_span <= 2:
         decimals = 3
@@ -250,8 +251,8 @@ def write_config(item_id, source_label, item_filters, is_app):
                 raise RuntimeError("A filter plugin is missing. Remove or turn off the missing filter first.")
             continue
         controls = {
-            control: control_value(control, entry["values"].get(control, default))
-            for control, _, _, _, default in FILTERS[kind][1]
+            control.name: control_value(control.name, entry["values"].get(control.name, control.default))
+            for control in FILTERS[kind][1]
         }
         if kind in PLUGINS:
             plugin = PLUGINS[kind]

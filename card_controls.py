@@ -107,7 +107,6 @@ class ReorderContainer(QWidget):
         self.cards_layout = QVBoxLayout(self)
         self.ghost_card = QFrame(self)
         self.ghost_card.setObjectName("ghostCard")
-        self.ghost_card.setStyleSheet("#ghostCard { border: 2px dashed palette(highlight); border-radius: 8px; }")
         self.ghost_card.hide()
 
     def start_drag(self, dragged_card, hot_spot):
@@ -118,7 +117,7 @@ class ReorderContainer(QWidget):
             self.window(), Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowTransparentForInput
         )
         self.drag_preview.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.drag_preview.setStyleSheet("background: transparent;")
+        self.drag_preview.setObjectName("dragPreview")
         self.drag_preview.setPixmap(dragged_card.grab())
         self.drag_preview.adjustSize()
         self.drag_preview.move(dragged_card.mapToGlobal(QPoint(0, 0)))

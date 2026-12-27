@@ -88,8 +88,6 @@ class FiltersWindow(QWidget):
         self.splitter.addWidget(meter_pane)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(SECTION_GAP)  # The gap between the sections is what you drag
-        self.splitter.setStyleSheet("QFrame#section { border: 1px solid palette(mid); border-radius: 6px; }"
-                                    "QSplitter::handle { background: transparent; }")
         self.splitter.setStretchFactor(0, 1)  # Resizing the window changes the upper part
         self.splitter.setStretchFactor(1, 0)
         meter_height = manager.store.data["filters_meter_height"] or METER_PANE_HEIGHT
@@ -145,7 +143,7 @@ class FiltersWindow(QWidget):
         self.update_meter()
 
     def add_filter(self, kind):
-        values = {control: default for control, _, _, _, default in filters.FILTERS[kind][1]}
+        values = {control.name: control.default for control in filters.FILTERS[kind][1]}
         entry = {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}
         self.change_chain([*self.chain, entry], len(self.chain))
 
@@ -185,38 +183,40 @@ class FiltersWindow(QWidget):
 
         panel = QWidget()
         form = QFormLayout(panel)
-        for control_definition in filters.FILTERS[entry["type"]][1]:
-            control, label, low, high, default = control_definition
-            scale, decimals = filters.display_format(entry["type"], control_definition)
-            current_value = entry["values"].get(control, default)
+        for control in filters.FILTERS[entry["type"]][1]:
+            scale, decimals = filters.display_format(entry["type"], control)
+            current_value = entry["values"].get(control.name, control.default)
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(0, STEPS)
-            slider.setValue(round((current_value - low) / (high - low) * STEPS))
+            slider.setValue(
+                round((current_value - control.minimum) / (control.maximum - control.minimum) * STEPS)
+            )
             number_field = QDoubleSpinBox()
             number_field.setDecimals(decimals)
-            number_field.setRange(low * scale, high * scale)
+            number_field.setRange(control.minimum * scale, control.maximum * scale)
             number_field.setSingleStep(10 ** -decimals)
             number_field.setValue(current_value * scale)
             number_field.setKeyboardTracking(False)
             number_field.setFixedWidth(NUMBER_FIELD_WIDTH)
             number_field.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-            def slider_moved(position, low=low, high=high, scale=scale, number_field=number_field):
-                number_field.setValue((low + (high - low) * position / STEPS) * scale)
+            def slider_moved(position, control=control, scale=scale, number_field=number_field):
+                value = control.minimum + (control.maximum - control.minimum) * position / STEPS
+                number_field.setValue(value * scale)
 
-            def number_changed(displayed_value, control=control, low=low, high=high, scale=scale, slider=slider):
+            def number_changed(displayed_value, control=control, scale=scale, slider=slider):
                 value = round(displayed_value / scale, 7)
                 with QSignalBlocker(slider):
-                    slider.setValue(round((value - low) / (high - low) * STEPS))
-                self.manager.set_filter_value(self.item_id, row, control, value)
+                    slider.setValue(round((value - control.minimum) / (control.maximum - control.minimum) * STEPS))
+                self.manager.set_filter_value(self.item_id, row, control.name, value)
 
             slider.valueChanged.connect(slider_moved)
             number_field.valueChanged.connect(number_changed)
-            self.control_fields[control] = (number_field, slider, low, high, scale, default)
+            self.control_fields[control.name] = (number_field, slider, scale, control)
             control_row = QHBoxLayout()
             control_row.addWidget(number_field)
             control_row.addWidget(slider, 1)
-            form.addRow(label, control_row)
+            form.addRow(control.label, control_row)
         reset_button = QPushButton("Reset defaults")
         reset_button.clicked.connect(lambda: self.reset_filter(row))
         form.addRow(reset_button)
@@ -228,7 +228,7 @@ class FiltersWindow(QWidget):
     def reset_filter(self, row):
         chain = [dict(entry) for entry in self.chain]
         chain[row]["values"] = {
-            control: default for control, _, _, _, default in filters.FILTERS[chain[row]["type"]][1]
+            control.name: control.default for control in filters.FILTERS[chain[row]["type"]][1]
         }
         self.change_chain(chain, row)
 
@@ -248,13 +248,13 @@ class FiltersWindow(QWidget):
         self.spectrum.set_target(target)
 
     def show_current_values(self):
-        for control, (number_field, slider, low, high, scale, default) in self.control_fields.items():
-            value = self.chain[self.filter_list.currentRow()]["values"].get(control, default)
+        for number_field, slider, scale, control in self.control_fields.values():
+            value = self.chain[self.filter_list.currentRow()]["values"].get(control.name, control.default)
             if number_field.value() == round(value * scale, number_field.decimals()):
                 continue
             with QSignalBlocker(number_field), QSignalBlocker(slider):
                 number_field.setValue(value * scale)
-                slider.setValue(round((value - low) / (high - low) * STEPS))
+                slider.setValue(round((value - control.minimum) / (control.maximum - control.minimum) * STEPS))
 
     def show_failure(self, item_id, message):
         if item_id == self.item_id:

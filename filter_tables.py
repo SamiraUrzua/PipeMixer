@@ -1,3 +1,14 @@
+from typing import NamedTuple
+
+
+class FilterControl(NamedTuple):
+    name: str
+    label: str
+    minimum: float
+    maximum: float
+    default: float
+
+
 PLUGINS = {
     "rnnoise": {
         "file": "librnnoise_ladspa.so", "label": "noise_suppressor_mono", "ports": ("Input", "Output"),
@@ -154,33 +165,46 @@ PACKAGES = {
 }
 
 FILTERS = {
-    "rnnoise": ("Noise suppression (RNNoise)", [("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
+    "rnnoise": ("Noise suppression (RNNoise)", [FilterControl("VAD Threshold (%)", "Voice threshold (%)", 0, 99, 85)]),
     "deepfilter": ("Noise suppression (DeepFilterNet)", [
-        ("Attenuation Limit (dB)", "Max reduction (dB)", 0, 100, 60)]),
-    "gain": ("Gain (PipeWire)", [("Mult", "Gain (dB)", -60, 30, 0)]),
+        FilterControl("Attenuation Limit (dB)", "Max reduction (dB)", 0, 100, 60)]),
+    "gain": ("Gain (PipeWire)", [FilterControl("Mult", "Gain (dB)", -60, 30, 0)]),
     "highpass": ("High-pass (PipeWire)", [
-        ("Freq", "Cutoff (Hz)", 20, 500, 80), ("Q", "Q", 0.1, 10, 0.71)]),
+        FilterControl("Freq", "Cutoff (Hz)", 20, 500, 80),
+        FilterControl("Q", "Q", 0.1, 10, 0.71)]),
     "lowpass": ("Low-pass (PipeWire)", [
-        ("Freq", "Cutoff (Hz)", 1000, 20000, 12000), ("Q", "Q", 0.1, 10, 0.71)]),
+        FilterControl("Freq", "Cutoff (Hz)", 1000, 20000, 12000),
+        FilterControl("Q", "Q", 0.1, 10, 0.71)]),
     "bandpass": ("Band-pass (PipeWire)", [
-        ("Freq", "Center (Hz)", 100, 8000, 1000), ("Q", "Q", 0.1, 10, 0.71)]),
+        FilterControl("Freq", "Center (Hz)", 100, 8000, 1000),
+        FilterControl("Q", "Q", 0.1, 10, 0.71)]),
     "lowshelf": ("Low shelf (PipeWire)", [
-        ("Freq", "Frequency (Hz)", 20, 1000, 150), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 0.71)]),
+        FilterControl("Freq", "Frequency (Hz)", 20, 1000, 150),
+        FilterControl("Gain", "Gain (dB)", -24, 24, 0),
+        FilterControl("Q", "Q", 0.1, 10, 0.71)]),
     "highshelf": ("High shelf (PipeWire)", [
-        ("Freq", "Frequency (Hz)", 1000, 16000, 6000), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 0.71)]),
+        FilterControl("Freq", "Frequency (Hz)", 1000, 16000, 6000),
+        FilterControl("Gain", "Gain (dB)", -24, 24, 0),
+        FilterControl("Q", "Q", 0.1, 10, 0.71)]),
     "peaking": ("Peaking EQ (PipeWire)", [
-        ("Freq", "Center (Hz)", 20, 20000, 1000), ("Gain", "Gain (dB)", -24, 24, 0), ("Q", "Q", 0.1, 10, 1)]),
+        FilterControl("Freq", "Center (Hz)", 20, 20000, 1000),
+        FilterControl("Gain", "Gain (dB)", -24, 24, 0),
+        FilterControl("Q", "Q", 0.1, 10, 1)]),
     "notch": ("Notch (PipeWire)", [
-        ("Freq", "Center (Hz)", 20, 16000, 50), ("Q", "Q", 1, 50, 10)]),
-    "delay": ("Delay (PipeWire)", [("Delay (s)", "Delay (ms)", 0, 1, 0.1)]),
-    "dcblock": ("DC blocker (PipeWire)", [("R", "Bass kept (R)", 0.9, 0.999, 0.995)]),
+        FilterControl("Freq", "Center (Hz)", 20, 16000, 50),
+        FilterControl("Q", "Q", 1, 50, 10)]),
+    "delay": ("Delay (PipeWire)", [FilterControl("Delay (s)", "Delay (ms)", 0, 1, 0.1)]),
+    "dcblock": ("DC blocker (PipeWire)", [FilterControl("R", "Bass kept (R)", 0.9, 0.999, 0.995)]),
     "zeroramp": ("Click smoothing (PipeWire)", [
-        ("Gap (s)", "Shortest silence (ms)", 0.0001, 0.02, 0.000666),
-        ("Duration (s)", "Fade (ms)", 0.0001, 0.02, 0.000666)]),
+        FilterControl("Gap (s)", "Shortest silence (ms)", 0.0001, 0.02, 0.000666),
+        FilterControl("Duration (s)", "Fade (ms)", 0.0001, 0.02, 0.000666)]),
     "clamp": ("Hard clip (PipeWire)", [
-        ("Min", "Negative limit", -1, 0, -0.9), ("Max", "Positive limit", 0, 1, 0.9)]),
+        FilterControl("Min", "Negative limit", -1, 0, -0.9),
+        FilterControl("Max", "Positive limit", 0, 1, 0.9)]),
     "noisegate": ("Noise gate (PipeWire)", [
-        ("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04), ("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
-        ("Attack (s)", "Attack (ms)", 0, 0.5, 0.005), ("Hold (s)", "Hold (ms)", 0, 1, 0.05),
-        ("Release (s)", "Release (ms)", 0, 1, 0.01)]),
+        FilterControl("Open Threshold", "Open threshold (%)", 0, 0.2, 0.04),
+        FilterControl("Close Threshold", "Close threshold (%)", 0, 0.2, 0.03),
+        FilterControl("Attack (s)", "Attack (ms)", 0, 0.5, 0.005),
+        FilterControl("Hold (s)", "Hold (ms)", 0, 1, 0.05),
+        FilterControl("Release (s)", "Release (ms)", 0, 1, 0.01)]),
 }

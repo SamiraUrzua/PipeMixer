@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
+from PySide6.QtCore import Property, QEvent, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget
 
@@ -11,7 +11,21 @@ MAXIMUM_VOLUME_PERCENT = 150
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 
 
+def style_color(attribute_name):
+    def read_color(widget):
+        return getattr(widget, attribute_name, QColor())
+
+    def write_color(widget, color):
+        setattr(widget, attribute_name, color)
+        widget.update()
+
+    return Property(QColor, read_color, write_color)
+
+
 class DeviceWidget(DraggableFrame):
+    microphone_glow_color = style_color("_microphone_glow_color")
+    speaker_glow_color = style_color("_speaker_glow_color")
+
     def __init__(self, pipewire_manager, item_id, parent=None):
         super().__init__(item_id, parent)
         self.setObjectName("deviceWidget")
@@ -271,7 +285,7 @@ class DeviceWidget(DraggableFrame):
 
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        glow_color = QColor("#a8587e" if self.jack == "microphone" else "#5c9458")
+        glow_color = QColor(self.microphone_glow_color if self.jack == "microphone" else self.speaker_glow_color)
         for inset in range(1, 8):
             glow_color.setAlphaF(0.5 * (1 - inset / 8) ** 2)
             painter.setPen(QPen(glow_color, 1))

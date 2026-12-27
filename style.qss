@@ -12,11 +12,18 @@ QMainWindow, QDialog, QMessageBox, #secondaryWindow { background: #0f1116; }
 QScrollArea { background: transparent; border: none; }
 
 /* Device cards */
-QFrame#deviceWidget { background: #181b23; border: 1px solid #2c3140; border-radius: 12px; padding: 0; }
+QFrame#deviceWidget {
+    background: #181b23; border: 1px solid #2c3140; border-radius: 12px; padding: 0;
+    qproperty-microphone_glow_color: #a8587e;
+    qproperty-speaker_glow_color: #5c9458;
+}
 QFrame#deviceWidget:hover { border-color: #5c6388; }
 #deviceIcon { background: #222633; border-radius: 8px; padding: 3px; }
 #deviceName { font-size: 15px; font-weight: 600; padding-left: 4px; }
 #volumeLabel { color: #9aa2b5; font-size: 18px; font-weight: 600; min-width: 52px; qproperty-alignment: 'AlignRight | AlignVCenter'; }
+
+#ghostCard { border: 2px dashed palette(highlight); border-radius: 8px; }
+#dragPreview { background: transparent; }
 
 /* Buttons */
 QPushButton {
@@ -93,6 +100,9 @@ QFrame#deviceWidget[muted="true"] QSlider::handle:horizontal { border-color: #d1
 #connectedSourceName { font-weight: 500; }
 #connectedSourceName[offline="true"] { color: #ff6b6b; }
 
+
+QFrame#section { border: 1px solid palette(mid); border-radius: 6px; }
+QSplitter::handle { background: transparent; }
 
 /* Menus */
 QMenuBar { background: #0f1116; border-bottom: 1px solid #2c3140; padding: 0; }
