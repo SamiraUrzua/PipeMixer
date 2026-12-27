@@ -199,7 +199,7 @@ class Input:
 class Device(Input):
     script_names = (
         "volume", "muted", "online", "is_default", "make_default", "is_connected", "set_connected",
-        "play", "pause", "toggle_playback",
+        "playing", "play", "pause", "toggle_playback",
     )
 
     def __init__(self, script, line, device_id=""):
@@ -224,11 +224,11 @@ class Device(Input):
             raise ScriptError("Only an app or a mic can be connected to an output")
         return source_id, output_id
 
-    def control_media(self, mode):
+    def find_app(self):
         item_id = self.find()
         if self.store.device_kind(item_id) != "app":
             raise ScriptError("Only apps can play or pause")
-        self.manager.control_media(item_id, mode)
+        return item_id
 
     @property
     def volume(self):
@@ -273,14 +273,18 @@ class Device(Input):
         if checked_switch(connected) != self.is_connected(output):
             self.manager.set_connection(*self.find_connection(output), connected)
 
+    @property
+    def playing(self):
+        return self.manager.is_playing(self.find_app())
+
     def play(self):
-        self.control_media("play")
+        self.manager.control_media(self.find_app(), "play")
 
     def pause(self):
-        self.control_media("pause")
+        self.manager.control_media(self.find_app(), "pause")
 
     def toggle_playback(self):
-        self.control_media("toggle")
+        self.manager.control_media(self.find_app(), "toggle")
 
 
 class Filter(Input):

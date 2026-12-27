@@ -301,7 +301,16 @@ class PipewireManager(QObject):
             sound["playback"].close()
             self.sound_finished.emit(node_name)
 
-    def control_media(self, item_id, mode):
+    def call_dbus(self, service, path, interface, method, signature=None, *arguments):
+        message = new_method_call(DBusAddress(path, service, interface), method, signature, arguments)
+        with contextlib.closing(open_dbus_connection()) as connection:
+            reply = connection.send_and_get_reply(message, timeout=MEDIA_PLAYER_TIMEOUT_SECONDS)
+        if reply.header.message_type == MessageType.error:
+            raise DBusErrorResponse(reply)
+        return reply.body
+
+    def media_players(self, item_id):
+        """The media players of an app with their playback states."""
         item = self.store.items[item_id]
         app_names = {item["node_name"], item.get("device_name"), item["icon"]}
         app_process_ids = set()
@@ -311,26 +320,18 @@ class PipewireManager(QObject):
             app_process_ids.add(int(properties.get("application.process.id", 0)))
         app_word_sets = [set(re.findall(r"\w+", app_name.casefold())) for app_name in app_names if app_name]
 
-        def call(service, path, interface, method, signature=None, *arguments):
-            message = new_method_call(DBusAddress(path, service, interface), method, signature, arguments)
-            with contextlib.closing(open_dbus_connection()) as connection:
-                reply = connection.send_and_get_reply(message, timeout=MEDIA_PLAYER_TIMEOUT_SECONDS)
-            if reply.header.message_type == MessageType.error:
-                raise DBusErrorResponse(reply)
-            return reply.body
-
         playback_states = {}
         player_process_ids = {}
         players_matched_by_name = []
-        for player in call(*DBUS_SERVICE, "ListNames")[0]:
+        for player in self.call_dbus(*DBUS_SERVICE, "ListNames")[0]:
             if not player.startswith(MEDIA_PLAYER_NAME_PREFIX) or player == f"{MEDIA_PLAYER_NAME_PREFIX}playerctld":
                 continue
 
             player_properties = (player, MEDIA_PLAYER_PATH, "org.freedesktop.DBus.Properties")
             try:
-                process_id = call(*DBUS_SERVICE, "GetConnectionUnixProcessID", "s", player)[0]
-                description = call(*player_properties, "GetAll", "s", MEDIA_PLAYER_INTERFACE)[0]
-                playback_state = call(
+                process_id = self.call_dbus(*DBUS_SERVICE, "GetConnectionUnixProcessID", "s", player)[0]
+                description = self.call_dbus(*player_properties, "GetAll", "s", MEDIA_PLAYER_INTERFACE)[0]
+                playback_state = self.call_dbus(
                     *player_properties, "Get", "ss", MEDIA_PLAYBACK_INTERFACE, "PlaybackStatus"
                 )[0][1]
             except (DBusErrorResponse, TimeoutError):
@@ -365,12 +366,19 @@ class PipewireManager(QObject):
             player for player in self.controlled_players.get(item_id, []) if player in playback_states
         ]
         players = players_matched_by_process or previous_players or players_matched_by_name
-        if not players:
-            if mode == "pause" and not app_process_ids:
-                return
-            raise RuntimeError(f"No media player found for {item['display_name']}")
+        return {player: playback_states[player] for player in players}
 
-        playing_players = [player for player in players if playback_states[player] == "Playing"]
+    def is_playing(self, item_id):
+        return "Playing" in self.media_players(item_id).values()
+
+    def control_media(self, item_id, mode):
+        players = self.media_players(item_id)
+        if not players:
+            if mode == "pause" and not self.nodes_for_item(item_id):
+                return
+            raise RuntimeError(f"No media player found for {self.store.items[item_id]['display_name']}")
+
+        playing_players = [player for player, playback_state in players.items() if playback_state == "Playing"]
         if mode == "toggle":
             mode = "pause" if playing_players else "play"
 
@@ -380,14 +388,14 @@ class PipewireManager(QObject):
             return
         else:
             method = "Play"
-            target_players = [player for player in previous_players if player in players]
+            target_players = [player for player in self.controlled_players.get(item_id, []) if player in players]
             if not target_players:
-                target_players = sorted(players, key=lambda player: playback_states[player] != "Paused")[:1]
+                target_players = sorted(players, key=lambda player: players[player] != "Paused")[:1]
 
         if target_players:
             self.controlled_players[item_id] = target_players
         for player in target_players:
-            call(player, MEDIA_PLAYER_PATH, MEDIA_PLAYBACK_INTERFACE, method)
+            self.call_dbus(player, MEDIA_PLAYER_PATH, MEDIA_PLAYBACK_INTERFACE, method)
 
     def available_nodes(self, section):
         media_classes = SOURCE_MEDIA_CLASSES if section == "sources" else ("Audio/Sink",)

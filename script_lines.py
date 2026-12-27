@@ -144,6 +144,8 @@ LINE_KINDS = {
         "unmuted": Variant("Is not muted", "if not {device}.muted then"),
         "online": Variant("Is online", "if {device}.online then"),
         "offline": Variant("Is offline", "if not {device}.online then"),
+        "playing": Variant("Is playing", "if {app}.playing then"),
+        "not_playing": Variant("Is not playing", "if not {app}.playing then"),
         "default": Variant("Is the default device", "if {hardware}.is_default then"),
         "connected": Variant("Is connected to an output", "if {source}:is_connected({output}) then"),
         "filter_on": Variant("Filter is on", "if {filter}.enabled then"),
