@@ -13,7 +13,7 @@ NODE_INTERFACE_TYPE = b"PipeWire:Interface:Node"
 PORT_INTERFACE_TYPE = b"PipeWire:Interface:Port"
 LINK_INTERFACE_TYPE = b"PipeWire:Interface:Link"
 
-SOURCE_MEDIA_CLASSES = ("Audio/Source", "Audio/Source/Virtual", "Stream/Output/Audio")
+METER_NAME_PREFIX = "pipemixer_meter_"
 
 NODE_INTERFACE_VERSION = 3
 LINK_INTERFACE_VERSION = 3
@@ -243,7 +243,7 @@ class NodeCapture:
     def __init__(self, library, core, node_id, allows_suspend):
         self.library = library
         self.node_id = node_id
-        self.node_name = f"pipemixer_meter_{os.getpid()}_{next(self.numbers)}"
+        self.node_name = f"{METER_NAME_PREFIX}{os.getpid()}_{next(self.numbers)}"
         self.received = bytearray()
 
         stream_properties = build_spa_dict(
@@ -314,6 +314,7 @@ class NodeCapture:
 class PipewireConnection:
     def __init__(
         self,
+        is_relevant_node,
         on_node_added,
         on_node_removed,
         on_node_state,
@@ -321,6 +322,7 @@ class PipewireConnection:
         on_link_added,
         on_object_removed,
     ):
+        self.is_relevant_node = is_relevant_node
         self.on_node_added = on_node_added
         self.on_node_removed = on_node_removed
         self.on_node_state = on_node_state
@@ -447,9 +449,7 @@ class PipewireConnection:
             self.on_link_added(object_id, properties)
             return
 
-        # A filter's input is a stream, but PipeMixer has to see it to link the mic to it
-        is_filter_input = properties.get("node.name", "").startswith(("pipemixer_capture_", "pipemixer_meter_"))
-        if not is_filter_input and properties.get("media.class") not in ("Audio/Sink", *SOURCE_MEDIA_CLASSES):
+        if not self.is_relevant_node(properties):
             return
 
         proxy = self.registry_methods.bind(

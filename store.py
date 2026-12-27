@@ -39,22 +39,10 @@ class Store:
         if STORE_PATH.exists():
             self.data.update(json.loads(STORE_PATH.read_text()))
 
-        # Scripts refer to filters by ID, so every filter needs one
-        entries_without_id = [
-            entry for item in self.items.values() for entry in item.get("filters", []) if "id" not in entry
-        ]
-        for entry in entries_without_id:
-            entry["id"] = str(uuid.uuid4())
-
-        for item in self.sources.values():
-            item.setdefault("is_app", item["icon"] != "audio-input-microphone" and not item.get("filters"))
-
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(SAVE_DELAY_MILLISECONDS)
         self.save_timer.timeout.connect(self.save)
-        if entries_without_id:
-            self.save_later()
 
     @property
     def sources(self):
@@ -71,6 +59,16 @@ class Store:
     @property
     def connections(self):
         return self.data["connections"]
+
+    @property
+    def scripts(self):
+        return self.data["scripts"]
+
+    def has_filters(self, item_id):
+        return bool(self.items[item_id].get("filters"))
+
+    def has_active_filters(self, item_id):
+        return any(entry["enabled"] for entry in self.items[item_id].get("filters", []))
 
     def set_setting(self, setting_name, value):
         self.data[setting_name] = value
@@ -119,12 +117,21 @@ class Store:
             item.update(volume=volume, muted=muted)
             self.save_later()
 
+    def set_filters(self, item_id, chain):
+        item = self.items[item_id]
+        if chain and not item.get("filters"):
+            item["filters_open"] = True
+        item["filters"] = chain
+        self.save_later()
+
     def set_connection(self, source_id, output_id, enabled):
         for connection in self.connections:
             if connection["source_id"] == source_id and connection["output_id"] == output_id:
                 connection["enabled"] = enabled
                 break
         else:
+            if not any(connection["output_id"] == output_id for connection in self.connections):
+                self.outputs[output_id]["sources_open"] = True
             self.connections.append({"source_id": source_id, "output_id": output_id, "enabled": enabled})
 
         self.save_later()
@@ -144,6 +151,23 @@ class Store:
             for connection in self.connections
             if not (connection["source_id"] == source_id and connection["output_id"] == output_id)
         ]
+        self.save_later()
+
+    def add_script(self):
+        self.scripts.append({"id": str(uuid.uuid4()), "name": "New script", "hotkey": "", "actions": []})
+        self.save_later()
+
+    def remove_script(self, script_id):
+        self.data["scripts"] = [script for script in self.scripts if script["id"] != script_id]
+        self.save_later()
+
+    def update_script(self, script_id, **changes):
+        new_hotkey = changes.get("hotkey")
+        for script in self.scripts:
+            if script["id"] == script_id:
+                script.update(changes)
+            elif new_hotkey and script["hotkey"] == new_hotkey:
+                script["hotkey"] = ""  # the newest assignment wins
         self.save_later()
 
     def save_later(self):

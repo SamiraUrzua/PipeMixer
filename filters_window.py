@@ -1,5 +1,3 @@
-import uuid
-
 from PySide6.QtCore import QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
@@ -39,6 +37,7 @@ class FiltersWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
         self.manager, self.item_id = manager, item_id
+        self.filter_controller = manager.filter_controller
         item = manager.store.items[item_id]
         self.chain = item.setdefault("filters", [])
         self.setWindowTitle(f"Filters: {item['display_name']}")
@@ -102,8 +101,8 @@ class FiltersWindow(QWidget):
         self.filter_list.itemChanged.connect(self.toggle_filter)
         self.filter_list.model().rowsMoved.connect(self.reorder_filters, Qt.ConnectionType.QueuedConnection)
         manager.changed.connect(self.update_meter)
-        manager.filters_failed.connect(self.show_failure)
-        manager.filter_values_changed.connect(self.show_current_values)
+        self.filter_controller.failed.connect(self.show_failure)
+        self.filter_controller.values_changed.connect(self.show_current_values)
         self.update_meter()
 
     def resizeEvent(self, event):
@@ -136,34 +135,33 @@ class FiltersWindow(QWidget):
             self.filter_list.setCurrentRow(min(selected_row, len(self.chain) - 1))
         self.show_settings(self.filter_list.currentRow())
 
-    def change_chain(self, new_chain, selected_row=0):
-        self.manager.set_filters(self.item_id, new_chain)
-        self.chain = new_chain
+    def reload_chain(self, selected_row):
+        self.chain = self.manager.store.items[self.item_id]["filters"]
         self.fill(selected_row)
         self.update_meter()
 
     def add_filter(self, kind):
-        values = {control.name: control.default for control in filters.FILTERS[kind][1]}
-        entry = {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}
-        self.change_chain([*self.chain, entry], len(self.chain))
+        self.filter_controller.add_filter(self.item_id, kind)
+        self.reload_chain(len(self.manager.store.items[self.item_id]["filters"]) - 1)
 
     def remove_filter(self):
         row = self.filter_list.currentRow()
         if row >= 0:
-            self.change_chain(self.chain[:row] + self.chain[row + 1:], row)
+            self.filter_controller.remove_filter(self.item_id, self.chain[row]["id"])
+            self.reload_chain(row)
 
     def toggle_filter(self, list_item):
-        row = self.filter_list.row(list_item)
-        chain = [dict(entry) for entry in self.chain]
-        chain[row]["enabled"] = list_item.checkState() == Qt.CheckState.Checked
-        self.change_chain(chain, row)
+        self.filter_controller.set_filter_enabled(
+            self.item_id, list_item.data(Qt.ItemDataRole.UserRole), list_item.checkState() == Qt.CheckState.Checked
+        )
+        self.reload_chain(self.filter_list.row(list_item))
 
     def reorder_filters(self):
-        entries_by_id = {entry["id"]: entry for entry in self.chain}
         ordered_ids = [
             self.filter_list.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.filter_list.count())
         ]
-        self.change_chain([entries_by_id[entry_id] for entry_id in ordered_ids], self.filter_list.currentRow())
+        self.filter_controller.reorder_filters(self.item_id, ordered_ids)
+        self.reload_chain(self.filter_list.currentRow())
 
     def show_settings(self, row):
         self.control_fields = {}
@@ -208,7 +206,7 @@ class FiltersWindow(QWidget):
                 value = round(displayed_value / scale, 7)
                 with QSignalBlocker(slider):
                     slider.setValue(round((value - control.minimum) / (control.maximum - control.minimum) * STEPS))
-                self.manager.set_filter_value(self.item_id, row, control.name, value)
+                self.filter_controller.set_filter_value(self.item_id, row, control.name, value)
 
             slider.valueChanged.connect(slider_moved)
             number_field.valueChanged.connect(number_changed)
@@ -226,11 +224,8 @@ class FiltersWindow(QWidget):
         self.settings_layout.addWidget(scroll_area)
 
     def reset_filter(self, row):
-        chain = [dict(entry) for entry in self.chain]
-        chain[row]["values"] = {
-            control.name: control.default for control in filters.FILTERS[chain[row]["type"]][1]
-        }
-        self.change_chain(chain, row)
+        self.filter_controller.reset_filter(self.item_id, self.chain[row]["id"])
+        self.reload_chain(row)
 
     def update_meter(self):
         item = self.manager.store.items.get(self.item_id)
@@ -242,7 +237,7 @@ class FiltersWindow(QWidget):
             self.chain = item["filters"]
             self.fill(max(self.filter_list.currentRow(), 0))
         self.show_current_values()
-        self.meter_label.setText("Filtered level" if self.manager.has_active_filters(self.item_id) else "Unfiltered level")
+        self.meter_label.setText("Filtered level" if self.manager.store.has_active_filters(self.item_id) else "Unfiltered level")
         target = self.manager.meter_target(self.item_id)
         self.meter.set_target(target)
         self.spectrum.set_target(target)
@@ -263,8 +258,8 @@ class FiltersWindow(QWidget):
 
     def closeEvent(self, event):
         self.manager.changed.disconnect(self.update_meter)
-        self.manager.filters_failed.disconnect(self.show_failure)
-        self.manager.filter_values_changed.disconnect(self.show_current_values)
+        self.filter_controller.failed.disconnect(self.show_failure)
+        self.filter_controller.values_changed.disconnect(self.show_current_values)
         self.meter.set_target(None)
         self.spectrum.set_target(None)
         super().closeEvent(event)

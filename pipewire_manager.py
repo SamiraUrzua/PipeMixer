@@ -1,10 +1,6 @@
 import configparser
-import copy
 import json
-import queue
 import subprocess
-import threading
-import time
 import uuid
 from pathlib import Path
 
@@ -12,23 +8,21 @@ from PySide6.QtCore import QObject, QProcess, QSocketNotifier, QStandardPaths, Q
 from PySide6.QtGui import QIcon
 
 import filters
-from audio_bindings import SOURCE_MEDIA_CLASSES, PeakStreams, PipewireConnection, PulseControl
+from audio_bindings import METER_NAME_PREFIX, PeakStreams, PipewireConnection, PulseControl
 from audio_tap import AudioTap
 from store import Store, write_file
 
 VIRTUAL_MIC_CONFIGURATION_DIRECTORY = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
 VIRTUAL_MIC_PREFIX = "pipemixer_mic"
-LEGACY_VIRTUAL_MIC_FILE_PREFIX = "pipemixertest-"
+SOUND_NAME_PREFIX = "pipemixer_sound_"
+SOURCE_MEDIA_CLASSES = ("Audio/Source", "Audio/Source/Virtual", "Stream/Output/Audio")
+MAXIMUM_VOLUME_PERCENT = 150
 RECONCILE_DELAY_MILLISECONDS = 100
 REFRESH_DELAY_MILLISECONDS = 20
 PULSE_UPDATE_DELAY_MILLISECONDS = 20
-FILTER_SAVE_DELAY_MILLISECONDS = 500
 RECONNECT_DELAY_MILLISECONDS = 1000
 SOUND_LINK_DELAY_MILLISECONDS = 20
-RAMP_INTERVAL_MILLISECONDS = 20
-SWITCH_FADE_SECONDS = 0.1
 PROCESS_TIMEOUT_MILLISECONDS = 1000
-WORKER_CLOSE_TIMEOUT_SECONDS = 10
 FALLBACK_ICONS_BY_MEDIA_CLASS = {
     "Audio/Source": "audio-input-microphone",
     "Audio/Source/Virtual": "audio-input-microphone",
@@ -40,9 +34,6 @@ FALLBACK_ICONS_BY_MEDIA_CLASS = {
 class PipewireManager(QObject):
     changed = Signal()
     problem = Signal(str)
-    filters_failed = Signal(str, str)
-    filter_values_changed = Signal()
-    task_finished = Signal(object, object)
     pulse_changed = Signal()
     disconnected = Signal()
 
@@ -60,27 +51,18 @@ class PipewireManager(QObject):
         self.running_node_ids = set()
         self.default_node_names = {}
         self.sink_ports = {}
-        self.unsaved_filter_item_ids = set()
-        self.applying_filters = {}
-        self.filter_ramps = {}
         self.sounds = {}
         self.reported_waiting = False
 
         self.reconcile_timer = self.create_timer(RECONCILE_DELAY_MILLISECONDS, self.reconcile)
         self.refresh_timer = self.create_timer(REFRESH_DELAY_MILLISECONDS, self.changed.emit)
         self.pulse_timer = self.create_timer(PULSE_UPDATE_DELAY_MILLISECONDS, self.update_from_pulse)
-        self.filter_save_timer = self.create_timer(FILTER_SAVE_DELAY_MILLISECONDS, self.save_filter_configurations)
         self.reconnect_timer = self.create_timer(RECONNECT_DELAY_MILLISECONDS, self.connect_to_pipewire)
         self.sound_link_timer = self.create_timer(SOUND_LINK_DELAY_MILLISECONDS, self.reconcile)
-        self.ramp_timer = self.create_timer(RAMP_INTERVAL_MILLISECONDS, self.advance_filter_ramps)
+        self.filter_controller = filters.FilterController(self)
 
         self.pulse_changed.connect(self.pulse_timer.start, Qt.ConnectionType.QueuedConnection)
         self.disconnected.connect(self.handle_disconnected, Qt.ConnectionType.QueuedConnection)
-        self.task_finished.connect(self.finish_task, Qt.ConnectionType.QueuedConnection)
-
-        self.tasks = queue.Queue()
-        self.worker = threading.Thread(target=self.run_tasks, daemon=True)
-        self.worker.start()
 
     def create_timer(self, delay_milliseconds, handler):
         timer = QTimer(self)
@@ -89,26 +71,10 @@ class PipewireManager(QObject):
         timer.timeout.connect(handler)
         return timer
 
-    def run_in_background(self, task, on_finished):
-        self.tasks.put((task, on_finished))
-
-    def run_tasks(self):
-        while (queued_task := self.tasks.get()) is not None:
-            task, on_finished = queued_task
-            error = None
-            try:
-                task()
-            except Exception as task_error:
-                error = task_error
-            self.task_finished.emit(on_finished, error)
-
-    def finish_task(self, on_finished, error):
-        if self.worker.is_alive():
-            on_finished(error)
-
     def connect_to_pipewire(self):
         try:
             self.pipewire = PipewireConnection(
+                is_relevant_node=self.is_relevant_node,
                 on_node_added=self.handle_node_added,
                 on_node_removed=self.handle_node_removed,
                 on_node_state=self.handle_node_state,
@@ -130,13 +96,6 @@ class PipewireManager(QObject):
         self.socket_notifier = QSocketNotifier(self.pipewire.get_fd(), QSocketNotifier.Type.Read, self)
         self.socket_notifier.activated.connect(lambda *_: self.pipewire.iterate())
         self.update_from_pulse()
-
-        for item_id, item in self.store.sources.items():
-            applied_to_all = item.pop("apply_to_all", False)
-            if applied_to_all:
-                self.store.save_later()
-            if self.has_filters(item_id) and (applied_to_all or not filters.uses_switches(item_id)):
-                self.update_filter_service(item_id, item["display_name"], item["filters"])
 
     def handle_disconnected(self):
         for cache in (self.nodes, self.ports, self.links, self.running_node_ids, self.default_node_names, self.sink_ports):
@@ -178,15 +137,6 @@ class PipewireManager(QObject):
         previous_sinks = self.sink_ports
         self.default_node_names, self.sink_ports = pulse_state
 
-        for item in self.store.outputs.values():
-            sink = self.sink_ports.get(item["node_name"])
-            if item.get("port_name") is None and sink and len(sink["ports"]) > 1 and sink["active_port"]:
-                port_label = f"({sink['ports'][sink['active_port']]}) {item['device_name']}"
-                if item["display_name"] == item["device_name"]:
-                    item["display_name"] = port_label
-                item.update(device_name=port_label, port_name=sink["active_port"])
-                self.store.save_later()
-
         for item_id in self.store.items:
             for node_id in self.active_nodes(item_id):
                 volume_state = self.pulse.volume_state(self.pulse_index(node_id))
@@ -213,6 +163,19 @@ class PipewireManager(QObject):
         item = self.store.items[item_id]
         return item.get("port_name") not in self.sink_ports.get(item["node_name"], {}).get("unavailable_ports", set())
 
+    def is_default(self, item_id):
+        node_ids = self.active_nodes(item_id)
+        if not node_ids:
+            return False
+
+        device_kind = "sink" if self.nodes[node_ids[0]]["media.class"] == "Audio/Sink" else "source"
+        return self.default_node_names.get(device_kind) == self.store.items[item_id]["node_name"]
+
+    def is_relevant_node(self, properties):
+        # A filter's input is a stream, but PipeMixer has to see it to link the mic to it
+        is_filter_input = properties.get("node.name", "").startswith((filters.CAPTURE_NAME_PREFIX, METER_NAME_PREFIX))
+        return is_filter_input or properties.get("media.class") in ("Audio/Sink", *SOURCE_MEDIA_CLASSES)
+
     def nodes_named(self, node_name):
         return [node_id for node_id, properties in self.nodes.items() if properties.get("node.name") == node_name]
 
@@ -222,15 +185,9 @@ class PipewireManager(QObject):
     def active_nodes(self, item_id):
         return self.nodes_for_item(item_id) if self.is_port_active(item_id) else []
 
-    def has_filters(self, item_id):
-        return bool(self.store.items[item_id].get("filters"))
-
-    def has_active_filters(self, item_id):
-        return any(entry["enabled"] for entry in self.store.items[item_id].get("filters", []))
-
     def source_nodes(self, item_id):
         """The nodes to listen to: the filtered one when there are filters, even if they are all off."""
-        if self.has_filters(item_id):
+        if self.store.has_filters(item_id):
             return self.nodes_named(filters.filtered_name(item_id))
         return self.nodes_for_item(item_id)
 
@@ -245,7 +202,7 @@ class PipewireManager(QObject):
         streams = []
         for node_id in self.source_nodes(item_id):
             node_name, media_class = self.nodes[node_id]["node.name"], self.nodes[node_id]["media.class"]
-            is_filtered_mic = self.has_filters(item_id) and not self.store.items[item_id].get("is_app")
+            is_filtered_mic = self.store.has_filters(item_id) and not self.store.items[item_id].get("is_app")
             allows_suspend = media_class != "Audio/Source" and not is_filtered_mic
             if allows_suspend and node_id not in self.running_node_ids:
                 continue
@@ -302,139 +259,13 @@ class PipewireManager(QObject):
                 self.pulse.set_mute(self.pulse_index(node_id), muted)
         self.refresh_ui()
 
-    def set_filters(self, item_id, chain):
-        item = self.store.items[item_id]
-        previous_chain = item.get("filters", [])
-        item["filters"] = chain
-        if chain and not previous_chain:
-            item["filters_open"] = True
-        self.store.save_later()
-        self.reconcile_timer.start()
-        self.refresh_ui()
-        if self.needs_filter_restart(item_id, previous_chain):
-            self.update_filter_service(item_id, item["display_name"], previous_chain)
-            return
-
-        for row, (entry, previous_entry) in enumerate(zip(chain, previous_chain)):
-            if entry["enabled"] != previous_entry["enabled"]:
-                active_ramp = self.filter_ramps.get((item_id, entry["id"], None))
-                start_level = active_ramp["value"] if active_ramp else float(previous_entry["enabled"])
-                self.ramp_filter(item_id, entry["id"], None, start_level, float(entry["enabled"]), SWITCH_FADE_SECONDS)
-            for control, value in list(entry["values"].items()):
-                if value != previous_entry["values"].get(control):
-                    self.set_filter_value(item_id, row, control, value)
-
-    def needs_filter_restart(self, item_id, applied_chain):
-        current_chain = self.store.sources.get(item_id, {}).get("filters", [])
-        current_filters, applied_filters = (
-            [
-                (entry["id"], entry["type"], entry["enabled"] and not filters.is_installed(entry["type"]))
-                for entry in chain
-            ]
-            for chain in (current_chain, applied_chain)
-        )
-        return current_filters != applied_filters
-
-    def update_filter_service(self, item_id, display_name, previous_chain):
-        if item_id in self.applying_filters:
-            return
-
-        source = self.store.sources.get(item_id, {})
-        chain = copy.deepcopy(source.get("filters", []))
-        is_app = source.get("is_app", False)
-        self.applying_filters[item_id] = chain
-
-        def finish(error):
-            del self.applying_filters[item_id]
-            item = self.store.sources.get(item_id)
-            if self.needs_filter_restart(item_id, chain):
-                self.update_filter_service(item_id, display_name, chain if error is None else previous_chain)
-            elif error is None:
-                self.unsaved_filter_item_ids.add(item_id)
-                self.filter_save_timer.start()
-            else:
-                details = str(getattr(error, "stderr", None) or error)
-                if item is None:
-                    filters.config_path(item_id).unlink(missing_ok=True)
-                    self.problem.emit(f"Could not stop the filters of {display_name}: {details}")
-                else:
-                    item["filters"] = previous_chain
-                    self.store.save_later()
-                    self.filters_failed.emit(item_id, details)
-                    self.problem.emit(details)
-            self.reconcile_timer.start()
-            self.refresh_ui()
-
-        self.run_in_background(lambda: filters.apply(item_id, display_name, chain, is_app), finish)
-
-    def set_filter_value(self, item_id, row, control, value):
-        chain = self.store.items[item_id]["filters"]
-        entry = chain[row]
-        entry["values"][control] = value
-        self.filter_ramps.pop((item_id, entry["id"], control), None)
-        self.store.save_later()
-        for node_id in self.nodes_named(filters.capture_name(item_id)):
-            self.pipewire.set_filter_controls(
-                node_id, {f"f{entry['id']}:{control}": filters.control_value(control, value)}
-            )
-        self.unsaved_filter_item_ids.add(item_id)
-        self.filter_save_timer.start()
-
-    def ramp_filter(self, item_id, filter_id, control, start_value, target_value, duration_seconds):
-        """Moves a filter setting gradually, or the switch of the filter when control is None."""
-        self.filter_ramps[item_id, filter_id, control] = {
-            "value": start_value,
-            "start_value": start_value,
-            "target_value": target_value,
-            "started_at": time.monotonic(),
-            "duration_seconds": duration_seconds,
-        }
-        self.advance_filter_ramps()
-
-    def advance_filter_ramps(self):
-        now = time.monotonic()
-        for ramp_key, ramp in list(self.filter_ramps.items()):
-            item_id, filter_id, control = ramp_key
-            chain = self.store.sources.get(item_id, {}).get("filters", [])
-            entry = next((entry for entry in chain if entry["id"] == filter_id), None)
-            if entry is None:
-                del self.filter_ramps[ramp_key]
-                continue
-
-            elapsed_seconds = now - ramp["started_at"]
-            finished = elapsed_seconds >= ramp["duration_seconds"]
-            if finished:
-                ramp["value"] = ramp["target_value"]
-            else:
-                progress = elapsed_seconds / ramp["duration_seconds"]
-                ramp["value"] = ramp["start_value"] + (ramp["target_value"] - ramp["start_value"]) * progress
-
-            if control is None:
-                controls = filters.switch_controls(filter_id, ramp["value"])
-            else:
-                entry["values"][control] = ramp["value"]
-                controls = {f"f{filter_id}:{control}": filters.control_value(control, ramp["value"])}
-            for node_id in self.nodes_named(filters.capture_name(item_id)):
-                self.pipewire.set_filter_controls(node_id, controls)
-
-            if finished:
-                del self.filter_ramps[ramp_key]
-                self.store.save_later()
-                self.unsaved_filter_item_ids.add(item_id)
-                self.filter_save_timer.start()
-                self.refresh_ui()
-
-        self.filter_values_changed.emit()
-        if self.filter_ramps:
-            self.ramp_timer.start()
-
     def play_sound(self, sound_path, volume, output_ids):
         if not Path(sound_path).is_file():
             raise RuntimeError(f"Sound file not found: {sound_path}")
         if not any(output_id in self.store.outputs and self.active_nodes(output_id) for output_id in output_ids):
             raise RuntimeError(f"No output is available to play {Path(sound_path).name}")
 
-        node_name = f"{filters.SOUND_NAME_PREFIX}{uuid.uuid4().hex}"
+        node_name = f"{SOUND_NAME_PREFIX}{uuid.uuid4().hex}"
         properties = {"node.name": node_name, "node.description": "PipeMixer sound", "state.restore-props": "false"}
         process = QProcess(self)
 
@@ -457,16 +288,6 @@ class PipewireManager(QObject):
         self.sounds[node_name] = {"process": process, "output_ids": output_ids}
         return process
 
-    def save_filter_configurations(self):
-        for item_id in self.unsaved_filter_item_ids:
-            if item_id in self.store.sources and self.has_filters(item_id):
-                item = self.store.sources[item_id]
-                try:
-                    filters.write_config(item_id, item["display_name"], item["filters"], item.get("is_app", False))
-                except (OSError, RuntimeError) as error:
-                    self.problem.emit(str(error))
-        self.unsaved_filter_item_ids.clear()
-
     def available_nodes(self, section):
         media_classes = SOURCE_MEDIA_CLASSES if section == "sources" else ("Audio/Sink",)
         used_devices = {(item["node_name"], item.get("port_name")) for item in self.store.items.values()}
@@ -475,7 +296,7 @@ class PipewireManager(QObject):
         for node_id, properties in self.nodes.items():
             node_name = properties.get("node.name", "")
             is_internal = node_name.startswith(
-                (filters.FILTERED_NAME_PREFIX, filters.CAPTURE_NAME_PREFIX, filters.SOUND_NAME_PREFIX)
+                (filters.FILTERED_NAME_PREFIX, filters.CAPTURE_NAME_PREFIX, SOUND_NAME_PREFIX)
             )
             if is_internal or node_name in listed_node_names or properties["media.class"] not in media_classes:
                 continue
@@ -561,8 +382,7 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def virtual_mic_configuration_path(self, node_name):
-        legacy_path = VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"{LEGACY_VIRTUAL_MIC_FILE_PREFIX}{node_name}.conf"
-        return legacy_path if legacy_path.exists() else VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"{node_name}.conf"
+        return VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"{node_name}.conf"
 
     def write_virtual_mic(self, node_name, display_name):
         properties = {
@@ -589,7 +409,7 @@ class PipewireManager(QObject):
 
         self.store.remove_item(item_id)
         if item.get("filters"):
-            self.update_filter_service(item_id, item["display_name"], [])
+            self.filter_controller.update_service(item_id, item["display_name"], [])
         self.refresh_ui()
 
     def rename_item(self, item_id, display_name):
@@ -607,8 +427,6 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def set_connection(self, source_id, output_id, enabled):
-        if not any(connection["output_id"] == output_id for connection in self.store.connections):
-            self.store.outputs[output_id]["sources_open"] = True
         self.store.set_connection(source_id, output_id, enabled)
         self.reconcile()
         self.refresh_ui()
@@ -660,14 +478,14 @@ class PipewireManager(QObject):
             pairs = self.node_port_pairs(self.source_nodes(source_id), output_node_ids)
             if self.is_port_active(output_id):
                 (wanted_pairs if connection["enabled"] else unwanted_pairs).update(pairs)
-                if self.has_filters(source_id):
+                if self.store.has_filters(source_id):
                     unwanted_pairs.update(self.node_port_pairs(self.nodes_for_item(source_id), output_node_ids))
             elif connection["enabled"] and self.store.outputs[output_id]["node_name"] in switched_sink_names:
                 unwanted_pairs.update(pairs)
 
         # PipeMixer also feeds each mic into its filter
         for item_id in self.store.sources:
-            if self.has_filters(item_id):
+            if self.store.has_filters(item_id):
                 capture_node_ids = self.nodes_named(filters.capture_name(item_id))
                 wanted_pairs.update(self.node_port_pairs(self.nodes_for_item(item_id), capture_node_ids))
 
@@ -692,13 +510,7 @@ class PipewireManager(QObject):
 
     def handle_node_added(self, node_id, properties):
         self.nodes[node_id] = properties
-        for item_id, item in self.store.sources.items():
-            if properties.get("node.name") == filters.capture_name(item_id):
-                for entry in item.get("filters", []):
-                    controls = filters.switch_controls(entry["id"], float(entry["enabled"]))
-                    for control, value in entry["values"].items():
-                        controls[f"f{entry['id']}:{control}"] = filters.control_value(control, value)
-                    self.pipewire.set_filter_controls(node_id, controls)
+        self.filter_controller.send_values(node_id, properties.get("node.name"))
         self.pulse_timer.start()
         self.reconcile_timer.start()
         if self.sounds:
@@ -738,31 +550,12 @@ class PipewireManager(QObject):
             self.refresh_ui()
 
     def close(self):
-        self.refresh_timer.stop()
         self.reconnect_timer.stop()
-        self.filter_save_timer.stop()
-        for ramp in self.filter_ramps.values():
-            ramp["duration_seconds"] = 0
-        self.advance_filter_ramps()
-        self.filter_save_timer.stop()
-        self.refresh_timer.stop()
         for sound in list(self.sounds.values()):
             sound["process"].kill()
             sound["process"].waitForFinished(PROCESS_TIMEOUT_MILLISECONDS)
-        self.tasks.put(None)
-        self.worker.join(WORKER_CLOSE_TIMEOUT_SECONDS)
-        for item_id, applied_chain in self.applying_filters.items():
-            if self.needs_filter_restart(item_id, applied_chain) and not self.worker.is_alive():
-                item = self.store.sources.get(item_id, {})
-                try:
-                    filters.apply(
-                        item_id, item.get("display_name", ""), item.get("filters", []), item.get("is_app", False)
-                    )
-                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-                    print(f"Could not update the filters: {error}")
-        self.unsaved_filter_item_ids.update(self.applying_filters)
-        self.applying_filters.clear()
-        self.save_filter_configurations()
+        self.filter_controller.close()
+        self.refresh_timer.stop()
         self.store.save()
         AudioTap.close_all()
         self.close_connections()

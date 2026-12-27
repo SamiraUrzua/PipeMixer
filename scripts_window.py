@@ -1,4 +1,3 @@
-import uuid
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
@@ -8,7 +7,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
 
 import filters
-from script_actions import SCRIPT_ACTIONS, create_action, find_filter
+from script_actions import SCRIPT_ACTIONS, create_action
 
 
 class HotkeyEdit(QKeySequenceEdit):
@@ -144,7 +143,7 @@ class ActionDialog(QDialog):
         self.control_box.blockSignals(True)
         self.control_box.clear()
         if "control" in self.action_class.fields and self.target_box.currentIndex() >= 0:
-            entry = find_filter(self.store.items[self.device_box.currentData()]["filters"], self.target_box.currentData())
+            entry = filters.find_filter(self.store.items[self.device_box.currentData()]["filters"], self.target_box.currentData())
             for control in filters.filter_definition(entry["type"])[1]:
                 self.control_box.addItem(control.label, control.name)
         self.control_box.blockSignals(False)
@@ -152,7 +151,7 @@ class ActionDialog(QDialog):
 
     def fill_value(self):
         if self.control_box.currentIndex() >= 0:
-            entry = find_filter(self.store.items[self.device_box.currentData()]["filters"], self.target_box.currentData())
+            entry = filters.find_filter(self.store.items[self.device_box.currentData()]["filters"], self.target_box.currentData())
             control = filters.filter_definition(entry["type"])[1][self.control_box.currentIndex()]
             self.value_scale, decimals = filters.display_format(entry["type"], control)
             self.value_field.setSuffix("")
@@ -217,7 +216,7 @@ class ScriptsWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
         self.bind_hotkeys = bind_hotkeys
-        self.store, self.runner, self.scripts = store, runner, store.data["scripts"]
+        self.store, self.runner = store, runner
         self.setWindowTitle("Scripts and hotkeys")
         self.resize(820, 480)
 
@@ -257,7 +256,7 @@ class ScriptsWindow(QWidget):
             button_layout.addWidget(button)
 
         self.script_list.currentRowChanged.connect(self.show_script)
-        for script in self.scripts:
+        for script in self.store.scripts:
             self.script_list.addItem(script["name"])
         self.script_list.setCurrentRow(0)
         self.show_script()
@@ -272,21 +271,18 @@ class ScriptsWindow(QWidget):
 
     def current_script(self):
         row = self.script_list.currentRow()
-        return self.scripts[row] if 0 <= row < len(self.scripts) else None
+        return self.store.scripts[row] if 0 <= row < len(self.store.scripts) else None
 
     def add_script(self):
-        self.scripts.append({"id": str(uuid.uuid4()), "name": "New script", "hotkey": "", "actions": []})
-        self.script_list.addItem("New script")
-        self.script_list.setCurrentRow(len(self.scripts) - 1)
-        self.store.save_later()
+        self.store.add_script()
+        self.script_list.addItem(self.store.scripts[-1]["name"])
+        self.script_list.setCurrentRow(len(self.store.scripts) - 1)
 
     def delete_script(self):
         if self.current_script():
-            row = self.script_list.currentRow()
-            del self.scripts[row]
-            self.script_list.takeItem(row)
+            self.store.remove_script(self.current_script()["id"])
+            self.script_list.takeItem(self.script_list.currentRow())
             self.show_script()
-            self.store.save_later()
             self.bind_hotkeys(False)
 
     def run_script(self):
@@ -324,53 +320,50 @@ class ScriptsWindow(QWidget):
 
     def rename_script(self, name):
         if self.current_script():
-            self.current_script()["name"] = name
+            self.store.update_script(self.current_script()["id"], name=name)
             self.script_list.currentItem().setText(name)
-            self.store.save_later()
 
     def set_hotkey(self, sequence):
         current_script = self.current_script()
         if not current_script:
             return
         hotkey = QKeySequence(sequence[0]).toString() if sequence.count() else ""  # one combination only
-        for script in self.scripts:
-            if hotkey and script is not current_script and script["hotkey"] == hotkey:
-                script["hotkey"] = ""  # the newest assignment wins
-        current_script["hotkey"] = hotkey
-        self.store.save_later()
+        self.store.update_script(current_script["id"], hotkey=hotkey)
         if not self.hotkey_edit.recording:
             self.bind_hotkeys(False)
 
     def add_step(self):
-        if not self.current_script():
+        script = self.current_script()
+        if not script:
             return
         dialog = ActionDialog(self.store, None, self)
         if dialog.exec():
-            self.current_script()["actions"].append(dialog.action())
+            self.store.update_script(script["id"], actions=[*script["actions"], dialog.action()])
             self.fill_steps(self.step_list.count())
-            self.store.save_later()
 
     def edit_step(self):
         row = self.step_list.currentRow()
         if row >= 0:
-            dialog = ActionDialog(self.store, self.current_script()["actions"][row], self)
+            script = self.current_script()
+            dialog = ActionDialog(self.store, script["actions"][row], self)
             if dialog.exec():
-                self.current_script()["actions"][row] = dialog.action()
+                actions = list(script["actions"])
+                actions[row] = dialog.action()
+                self.store.update_script(script["id"], actions=actions)
                 self.fill_steps(row)
-                self.store.save_later()
 
     def remove_step(self):
         row = self.step_list.currentRow()
         if row >= 0:
-            del self.current_script()["actions"][row]
+            script = self.current_script()
+            self.store.update_script(script["id"], actions=script["actions"][:row] + script["actions"][row + 1:])
             self.fill_steps(row)
-            self.store.save_later()
 
     def reorder_steps(self):
-        actions = self.current_script()["actions"]
+        script = self.current_script()
         previous_rows = [
             self.step_list.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.step_list.count())
         ]
-        self.current_script()["actions"] = [actions[previous_row] for previous_row in previous_rows]
+        reordered_actions = [script["actions"][previous_row] for previous_row in previous_rows]
+        self.store.update_script(script["id"], actions=reordered_actions)
         self.fill_steps(self.step_list.currentRow())
-        self.store.save_later()

@@ -6,8 +6,8 @@ import filters
 from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
 from filters_window import FiltersWindow
 from peak_meter import PeakMeter
+from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 
-MAXIMUM_VOLUME_PERCENT = 150
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 
 
@@ -146,8 +146,7 @@ class DeviceWidget(DraggableFrame):
         media_class = manager.nodes[node_ids[0]]["media.class"] if node_ids else ""
         is_sink = media_class == "Audio/Sink"
 
-        default_node_name = manager.default_node_names.get("sink" if is_sink else "source")
-        is_default = not offline and not inactive and default_node_name == item["node_name"]
+        is_default = manager.is_default(self.item_id)
         self.default_button.setEnabled(not unplugged)
         self.default_button.setVisible(media_class.startswith("Audio/"))
         self.default_button.setChecked(is_default)
@@ -210,10 +209,10 @@ class DeviceWidget(DraggableFrame):
             ]
         else:
             rows = [
-                (filter_index, filters.filter_definition(entry["type"])[0], None, entry["enabled"], False)
-                for filter_index, entry in enumerate(item.get("filters", []))
+                (entry["id"], filters.filter_definition(entry["type"])[0], None, entry["enabled"], False)
+                for entry in item.get("filters", [])
             ]
-            has_active_filters = self.pipewire_manager.has_active_filters(self.item_id)
+            has_active_filters = self.store.has_active_filters(self.item_id)
             if self.section_button.property("active") != has_active_filters:
                 self.section_button.setProperty("active", has_active_filters)
                 self.section_button.style().unpolish(self.section_button)
@@ -256,14 +255,7 @@ class DeviceWidget(DraggableFrame):
             enable_button.setCheckable(True)
             enable_button.setChecked(enabled)
             enable_button.clicked.connect(
-                lambda checked, row_key=row_key: self.pipewire_manager.set_connection(row_key, self.item_id, checked)
-                if self.is_output
-                else self.change_filters(
-                    [
-                        dict(entry, enabled=checked) if filter_index == row_key else entry
-                        for filter_index, entry in enumerate(self.store.items[self.item_id]["filters"])
-                    ]
-                )
+                lambda checked, row_key=row_key: self.set_row_enabled(row_key, checked)
             )
             row_layout.addWidget(row_name, 1)
             row_layout.addWidget(enable_button)
@@ -304,15 +296,19 @@ class DeviceWidget(DraggableFrame):
             self.refresh()
             return
 
-        current_chain = self.store.items[self.item_id]["filters"]
-        reordered_chain = list(current_chain)
-        reordered_chain.insert(position, reordered_chain.pop(row_key))
-        if reordered_chain != current_chain:
-            self.change_filters(reordered_chain)
-
-    def change_filters(self, chain):
+        ordered_filter_ids = [entry["id"] for entry in self.store.items[self.item_id]["filters"]]
+        ordered_filter_ids.remove(row_key)
+        ordered_filter_ids.insert(position, row_key)
         self.shown_rows = None
-        self.pipewire_manager.set_filters(self.item_id, chain)
+        self.pipewire_manager.filter_controller.reorder_filters(self.item_id, ordered_filter_ids)
+
+    def set_row_enabled(self, row_key, enabled):
+        if self.is_output:
+            self.pipewire_manager.set_connection(row_key, self.item_id, enabled)
+            return
+
+        self.shown_rows = None
+        self.pipewire_manager.filter_controller.set_filter_enabled(self.item_id, row_key, enabled)
 
     def queue_volume(self, percent):
         self.volume_label.setText(f"{percent}%")

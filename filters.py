@@ -1,6 +1,9 @@
-import ctypes, functools, hashlib, io, itertools, json, math, os, platform, shutil, subprocess, urllib.request, zipfile
+import copy, ctypes, functools, hashlib, io, itertools, json, math, os, platform, queue, shutil, subprocess
+import threading, time, urllib.request, uuid, zipfile
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+from PySide6.QtCore import QObject, Qt, Signal
 
 from filter_tables import (BUILTINS, FILTERS, PACKAGE_MANAGERS, PACKAGES, PLUGINS, SWH_TITLES, SYSTEM_PACKAGES,
                            UNSUPPORTED_FILTERS, FilterControl)
@@ -11,7 +14,10 @@ CONFIGS = CONFIG_DIRECTORY / "filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
 CAPTURE_NAME_PREFIX = "pipemixer_capture_"
 FILTERED_NAME_PREFIX = "pipemixer_filter_"
-SOUND_NAME_PREFIX = "pipemixer_sound_"
+FILTER_SAVE_DELAY_MILLISECONDS = 500
+RAMP_INTERVAL_MILLISECONDS = 20
+SWITCH_FADE_SECONDS = 0.1
+WORKER_CLOSE_TIMEOUT_SECONDS = 10
 
 
 class PortRangeHint(ctypes.Structure):
@@ -126,9 +132,6 @@ def load_system_plugins():
         FILTERS[kind] = (title, controls)
 
 
-load_system_plugins()
-
-
 def filtered_name(item_id):
     return f"{FILTERED_NAME_PREFIX}{item_id}"
 
@@ -143,6 +146,14 @@ def config_path(item_id):
 
 def filter_definition(kind):
     return FILTERS.get(kind, ("Missing filter", []))
+
+
+def find_filter(chain, filter_id):
+    return next((entry for entry in chain if entry["id"] == filter_id), None)
+
+
+def belongs_to_package(kind, package_kind):
+    return kind == package_kind or kind.startswith(f"{package_kind}_")
 
 
 @functools.cache
@@ -237,11 +248,6 @@ def switch_controls(filter_id, filtered_level):
     return {f"f{filter_id}_switch:Gain 1": filtered_level, f"f{filter_id}_switch:Gain 2": 1 - filtered_level}
 
 
-def uses_switches(item_id):
-    path = config_path(item_id)
-    return path.exists() and "_switch" in path.read_text()
-
-
 def write_config(item_id, source_label, item_filters, is_app):
     nodes, ports, internal_links = [], [], []
     for entry in item_filters:
@@ -333,3 +339,257 @@ def apply(item_id, source_label, item_filters, is_app):
     if not (UNIT.parent / "pipewire.service.wants" / service).is_symlink():
         systemctl("enable", service)
     systemctl("restart", service)
+
+
+class FilterController(QObject):
+    failed = Signal(str, str)
+    values_changed = Signal()
+    task_finished = Signal(object, object)
+
+    def __init__(self, manager):
+        super().__init__(manager)
+        self.manager = manager
+        self.store = manager.store
+        self.unsaved_item_ids = set()
+        self.applying_chains = {}
+        self.ramps = {}
+        load_system_plugins()
+
+        self.save_timer = manager.create_timer(FILTER_SAVE_DELAY_MILLISECONDS, self.save_configurations)
+        self.ramp_timer = manager.create_timer(RAMP_INTERVAL_MILLISECONDS, self.advance_ramps)
+        self.task_finished.connect(self.finish_task, Qt.ConnectionType.QueuedConnection)
+
+        self.tasks = queue.Queue()
+        self.worker = threading.Thread(target=self.run_tasks, daemon=True)
+        self.worker.start()
+
+    def run_tasks(self):
+        while (queued_task := self.tasks.get()) is not None:
+            task, on_finished = queued_task
+            error = None
+            try:
+                task()
+            except Exception as task_error:
+                error = task_error
+            self.task_finished.emit(on_finished, error)
+
+    def finish_task(self, on_finished, error):
+        if self.worker.is_alive():
+            on_finished(error)
+
+    def add_filter(self, item_id, kind):
+        values = {control.name: control.default for control in FILTERS[kind][1]}
+        entry = {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}
+        self.set_filters(item_id, [*self.store.items[item_id].get("filters", []), entry])
+
+    def remove_filter(self, item_id, filter_id):
+        chain = self.store.items[item_id]["filters"]
+        self.set_filters(item_id, [entry for entry in chain if entry["id"] != filter_id])
+
+    def set_filter_enabled(self, item_id, filter_id, enabled):
+        chain = self.store.items[item_id]["filters"]
+        self.set_filters(
+            item_id, [dict(entry, enabled=enabled) if entry["id"] == filter_id else dict(entry) for entry in chain]
+        )
+
+    def reset_filter(self, item_id, filter_id):
+        chain = [dict(entry) for entry in self.store.items[item_id]["filters"]]
+        entry = find_filter(chain, filter_id)
+        entry["values"] = {control.name: control.default for control in FILTERS[entry["type"]][1]}
+        self.set_filters(item_id, chain)
+
+    def reorder_filters(self, item_id, ordered_filter_ids):
+        chain = self.store.items[item_id]["filters"]
+        reordered_chain = [find_filter(chain, filter_id) for filter_id in ordered_filter_ids]
+        if reordered_chain != chain:
+            self.set_filters(item_id, reordered_chain)
+
+    def set_filters(self, item_id, chain):
+        item = self.store.items[item_id]
+        previous_chain = item.get("filters", [])
+        self.store.set_filters(item_id, chain)
+        self.manager.reconcile_timer.start()
+        self.manager.refresh_ui()
+        if self.needs_restart(item_id, previous_chain):
+            self.update_service(item_id, item["display_name"], previous_chain)
+            return
+
+        for row, (entry, previous_entry) in enumerate(zip(chain, previous_chain)):
+            if entry["enabled"] != previous_entry["enabled"]:
+                active_ramp = self.ramps.get((item_id, entry["id"], None))
+                start_level = active_ramp["value"] if active_ramp else float(previous_entry["enabled"])
+                self.ramp_filter(item_id, entry["id"], None, start_level, float(entry["enabled"]), SWITCH_FADE_SECONDS)
+            for control, value in list(entry["values"].items()):
+                if value != previous_entry["values"].get(control):
+                    self.set_filter_value(item_id, row, control, value)
+
+    def needs_restart(self, item_id, applied_chain):
+        current_chain = self.store.sources.get(item_id, {}).get("filters", [])
+        current_filters, applied_filters = (
+            [(entry["id"], entry["type"], entry["enabled"] and not is_installed(entry["type"])) for entry in chain]
+            for chain in (current_chain, applied_chain)
+        )
+        return current_filters != applied_filters
+
+    def update_service(self, item_id, display_name, previous_chain):
+        if item_id in self.applying_chains:
+            return
+
+        source = self.store.sources.get(item_id, {})
+        chain = copy.deepcopy(source.get("filters", []))
+        is_app = source.get("is_app", False)
+        self.applying_chains[item_id] = chain
+
+        def finish(error):
+            del self.applying_chains[item_id]
+            item = self.store.sources.get(item_id)
+            if self.needs_restart(item_id, chain):
+                self.update_service(item_id, display_name, chain if error is None else previous_chain)
+            elif error is None:
+                self.unsaved_item_ids.add(item_id)
+                self.save_timer.start()
+            else:
+                details = str(getattr(error, "stderr", None) or error)
+                if item is None:
+                    config_path(item_id).unlink(missing_ok=True)
+                    self.manager.problem.emit(f"Could not stop the filters of {display_name}: {details}")
+                else:
+                    item["filters"] = previous_chain
+                    self.store.save_later()
+                    self.failed.emit(item_id, details)
+                    self.manager.problem.emit(details)
+            self.manager.reconcile_timer.start()
+            self.manager.refresh_ui()
+
+        self.tasks.put((lambda: apply(item_id, display_name, chain, is_app), finish))
+
+    def sources_using_package(self, package_kind):
+        return [
+            item_id
+            for item_id, item in self.store.sources.items()
+            if any(belongs_to_package(entry["type"], package_kind) for entry in item.get("filters", []))
+        ]
+
+    def change_package(self, package_kind, on_finished):
+        installing = plugin_path(package_kind) is None
+        previous_chains = {}
+        if not installing:
+            for item_id in self.sources_using_package(package_kind):
+                chain = previous_chains[item_id] = self.store.sources[item_id]["filters"]
+                self.set_filters(
+                    item_id, [entry for entry in chain if not belongs_to_package(entry["type"], package_kind)]
+                )
+
+        def finish(error):
+            if error is not None:
+                for item_id, chain in previous_chains.items():
+                    if item_id in self.store.sources:
+                        self.set_filters(item_id, chain)
+            elif installing:
+                familiar_kinds = PACKAGES[package_kind][2]
+                self.store.set_setting(
+                    "enabled_filters", sorted({*self.store.data["enabled_filters"], *familiar_kinds})
+                )
+                for item_id in self.sources_using_package(package_kind):
+                    item = self.store.sources[item_id]
+                    self.update_service(item_id, item["display_name"], item["filters"])
+            on_finished(error)
+
+        change_plugin = download_plugin if installing else uninstall_plugin
+        self.tasks.put((lambda: change_plugin(package_kind), finish))
+
+    def set_filter_value(self, item_id, row, control, value):
+        entry = self.store.items[item_id]["filters"][row]
+        entry["values"][control] = value
+        self.ramps.pop((item_id, entry["id"], control), None)
+        self.store.save_later()
+        for node_id in self.manager.nodes_named(capture_name(item_id)):
+            self.manager.pipewire.set_filter_controls(
+                node_id, {f"f{entry['id']}:{control}": control_value(control, value)}
+            )
+        self.unsaved_item_ids.add(item_id)
+        self.save_timer.start()
+
+    def send_values(self, node_id, node_name):
+        for item_id, item in self.store.sources.items():
+            if node_name == capture_name(item_id):
+                for entry in item.get("filters", []):
+                    controls = switch_controls(entry["id"], float(entry["enabled"]))
+                    for control, value in entry["values"].items():
+                        controls[f"f{entry['id']}:{control}"] = control_value(control, value)
+                    self.manager.pipewire.set_filter_controls(node_id, controls)
+
+    def ramp_filter(self, item_id, filter_id, control, start_value, target_value, duration_seconds):
+        """Moves a filter setting gradually, or the switch of the filter when control is None."""
+        self.ramps[item_id, filter_id, control] = {
+            "value": start_value,
+            "start_value": start_value,
+            "target_value": target_value,
+            "started_at": time.monotonic(),
+            "duration_seconds": duration_seconds,
+        }
+        self.advance_ramps()
+
+    def advance_ramps(self):
+        now = time.monotonic()
+        for ramp_key, ramp in list(self.ramps.items()):
+            item_id, filter_id, control = ramp_key
+            entry = find_filter(self.store.sources.get(item_id, {}).get("filters", []), filter_id)
+            if entry is None:
+                del self.ramps[ramp_key]
+                continue
+
+            elapsed_seconds = now - ramp["started_at"]
+            finished = elapsed_seconds >= ramp["duration_seconds"]
+            if finished:
+                ramp["value"] = ramp["target_value"]
+            else:
+                progress = elapsed_seconds / ramp["duration_seconds"]
+                ramp["value"] = ramp["start_value"] + (ramp["target_value"] - ramp["start_value"]) * progress
+
+            if control is None:
+                controls = switch_controls(filter_id, ramp["value"])
+            else:
+                entry["values"][control] = ramp["value"]
+                controls = {f"f{filter_id}:{control}": control_value(control, ramp["value"])}
+            for node_id in self.manager.nodes_named(capture_name(item_id)):
+                self.manager.pipewire.set_filter_controls(node_id, controls)
+
+            if finished:
+                del self.ramps[ramp_key]
+                self.store.save_later()
+                self.unsaved_item_ids.add(item_id)
+                self.save_timer.start()
+                self.manager.refresh_ui()
+
+        self.values_changed.emit()
+        if self.ramps:
+            self.ramp_timer.start()
+
+    def save_configurations(self):
+        for item_id in self.unsaved_item_ids:
+            if item_id in self.store.sources and self.store.has_filters(item_id):
+                item = self.store.sources[item_id]
+                try:
+                    write_config(item_id, item["display_name"], item["filters"], item.get("is_app", False))
+                except (OSError, RuntimeError) as error:
+                    self.manager.problem.emit(str(error))
+        self.unsaved_item_ids.clear()
+
+    def close(self):
+        for ramp in self.ramps.values():
+            ramp["duration_seconds"] = 0
+        self.advance_ramps()
+        self.save_timer.stop()
+        self.tasks.put(None)
+        self.worker.join(WORKER_CLOSE_TIMEOUT_SECONDS)
+        for item_id, applied_chain in self.applying_chains.items():
+            if self.needs_restart(item_id, applied_chain) and not self.worker.is_alive():
+                item = self.store.sources.get(item_id, {})
+                try:
+                    apply(item_id, item.get("display_name", ""), item.get("filters", []), item.get("is_app", False))
+                except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                    print(f"Could not update the filters: {error}")
+        self.unsaved_item_ids.update(self.applying_chains)
+        self.applying_chains.clear()
+        self.save_configurations()

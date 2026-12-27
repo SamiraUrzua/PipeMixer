@@ -136,20 +136,16 @@ class FiltersManagerWindow(QWidget):
         self.manager.store.set_setting("enabled_filters", sorted(enabled_kinds))
 
     def change_package(self, package_kind):
-        package_name, _, familiar_kinds = filters.PACKAGES[package_kind]
+        package_name = filters.PACKAGES[package_kind][0]
         installing = filters.plugin_path(package_kind) is None
-        previous_chains = {}
+        filter_controller = self.manager.filter_controller
         if not installing:
-            uses_system_package = package_kind in filters.SYSTEM_PACKAGES
-            removed_kinds = {kind for kind in filters.PLUGINS
-                             if kind == package_kind or kind.startswith(f"{package_kind}_")}
-            affected_names = []
-            for item_id, item in self.manager.store.items.items():
-                if any(entry["type"] in removed_kinds for entry in item.get("filters", [])):
-                    previous_chains[item_id] = item["filters"]
-                    affected_names.append(item["display_name"])
+            affected_names = [
+                self.manager.store.sources[item_id]["display_name"]
+                for item_id in filter_controller.sources_using_package(package_kind)
+            ]
             message = f"Uninstall {package_name}?"
-            if uses_system_package:
+            if package_kind in filters.SYSTEM_PACKAGES:
                 message += ("\n\nThis affects all users and may break or remove other apps "
                             "that depend on these plugins.")
             if affected_names:
@@ -166,27 +162,12 @@ class FiltersManagerWindow(QWidget):
             self.busy = False
             for _, action_button in self.package_widgets.values():
                 action_button.setEnabled(True)
-            if error is not None:
-                for item_id, chain in previous_chains.items():
-                    if item_id in self.manager.store.items:
-                        self.manager.set_filters(item_id, chain)
-            elif installing:
-                enabled_kinds = set(self.manager.store.data["enabled_filters"]) | set(familiar_kinds)
-                self.manager.store.set_setting("enabled_filters", sorted(enabled_kinds))
-                for item_id, item in self.manager.store.sources.items():
-                    if any(entry["type"] == package_kind or entry["type"].startswith(f"{package_kind}_")
-                           for entry in item.get("filters", [])):
-                        self.manager.update_filter_service(item_id, item["display_name"], item["filters"])
             self.refresh()
             if error is not None:
                 details = str(getattr(error, "stderr", None) or error)
                 QMessageBox.warning(self, "Install failed" if installing else "Uninstall failed", details)
 
-        for item_id, chain in previous_chains.items():
-            remaining_chain = [entry for entry in chain if entry["type"] not in removed_kinds]
-            self.manager.set_filters(item_id, remaining_chain)
-        change_plugin = filters.download_plugin if installing else filters.uninstall_plugin
-        self.manager.run_in_background(lambda: change_plugin(package_kind), finish)
+        filter_controller.change_package(package_kind, finish)
 
     def closeEvent(self, event):
         if self.busy:

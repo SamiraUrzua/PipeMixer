@@ -1,8 +1,7 @@
-import math
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon, QRegion
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 
@@ -219,16 +218,8 @@ class MainWindow(QMainWindow):
         window_unseen = self.isMinimized() or window_handle is None or not window_handle.isExposed()
         covering_region = QRegion()
         if self.window_watcher is not None and not window_unseen:
-            covering_rectangles = self.window_watcher.covering_rectangles(int(self.winId()))
-            if covering_rectangles is None:
-                window_unseen = True
-            else:
-                pixel_ratio = self.devicePixelRatioF()
-                for left, top, right, bottom in covering_rectangles:
-                    covering_region += QRect(
-                        QPoint(math.ceil(left / pixel_ratio), math.ceil(top / pixel_ratio)),
-                        QPoint(math.floor(right / pixel_ratio) - 1, math.floor(bottom / pixel_ratio) - 1),
-                    )
+            covering_region = self.window_watcher.covering_region(self)
+            window_unseen = covering_region is None
 
         for device_widget in self.device_widgets.values():
             peak_meter = device_widget.peak_meter

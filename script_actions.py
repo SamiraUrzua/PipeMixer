@@ -3,14 +3,11 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 
 import filters
+from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 
-MAXIMUM_VOLUME = 1.5
+MAXIMUM_VOLUME = MAXIMUM_VOLUME_PERCENT / 100
 SWITCH_LABELS = {"on": "On", "off": "Off", "toggle": "Toggle"}
 VOLUME_LABELS = {"set": "Set to", "up": "Raise by", "down": "Lower by"}
-
-
-def find_filter(chain, filter_id):
-    return next((entry for entry in chain if entry.get("id") == filter_id), None)
 
 
 def switched(mode, current):
@@ -23,7 +20,7 @@ class ScriptAction:
     fields = ()
     target_key = None
     mode_labels = SWITCH_LABELS
-    value_maximum = 150
+    value_maximum = MAXIMUM_VOLUME_PERCENT
     value_suffix = " %"
     default_value = 100
     default_duration = 1
@@ -87,7 +84,7 @@ class FilterAction(ScriptAction):
     def __init__(self, store, settings):
         super().__init__(store, settings)
         self.filter_id = settings["filter"]
-        self.entry = find_filter(self.item.get("filters", []) if self.item else [], self.filter_id)
+        self.entry = filters.find_filter(self.item.get("filters", []) if self.item else [], self.filter_id)
         self.filter_title, self.controls = filters.filter_definition(self.entry["type"] if self.entry else None)
         self.current_values = {
             control.name: self.entry["values"].get(control.name, control.default) for control in self.controls
@@ -114,13 +111,7 @@ class FilterSwitchAction(FilterAction):
             return
         enabled = switched(self.settings["mode"], self.entry["enabled"])
         if enabled != self.entry["enabled"]:
-            manager.set_filters(
-                self.item_id,
-                [
-                    dict(entry, enabled=enabled) if entry is self.entry else dict(entry)
-                    for entry in self.item["filters"]
-                ],
-            )
+            manager.filter_controller.set_filter_enabled(self.item_id, self.filter_id, enabled)
 
 
 class FilterSettingAction(FilterAction):
@@ -139,7 +130,7 @@ class FilterSettingAction(FilterAction):
     def run(self, manager, saved_settings):
         control_name = self.settings["control"]
         if control_name in self.current_values:
-            manager.ramp_filter(
+            manager.filter_controller.ramp_filter(
                 self.item_id, self.filter_id, control_name, self.current_values[control_name],
                 self.settings["value"], self.settings["duration"]
             )
@@ -170,7 +161,7 @@ class RestoreFilterAction(FilterAction):
         saved_values = saved_settings.pop(self.filter_id, {})
         for control_name, current_value in self.current_values.items():
             if control_name in saved_values:
-                manager.ramp_filter(
+                manager.filter_controller.ramp_filter(
                     self.item_id, self.filter_id, control_name, current_value,
                     saved_values[control_name], self.settings["duration"]
                 )

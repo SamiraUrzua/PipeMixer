@@ -1,4 +1,7 @@
-from PySide6.QtCore import QObject, QSocketNotifier, QTimer, Signal
+import math
+
+from PySide6.QtCore import QObject, QPoint, QRect, QSocketNotifier, QTimer, Signal
+from PySide6.QtGui import QRegion
 from Xlib import X
 from Xlib.display import Display
 from Xlib.error import XError
@@ -49,10 +52,12 @@ class X11WindowWatcher(QObject):
         window_property = window.get_full_property(self.display.get_atom(property_name), X.AnyPropertyType)
         return list(window_property.value) if window_property else []
 
-    def covering_rectangles(self, own_window_id):
+    def covering_region(self, own_widget):
+        own_window_id = int(own_widget.winId())
+        pixel_ratio = own_widget.devicePixelRatioF()
         hidden_state = self.display.get_atom("_NET_WM_STATE_HIDDEN")
         current_desktop = self.read_property(self.root_window, "_NET_CURRENT_DESKTOP")
-        rectangles = []
+        region = QRegion()
         own_origin = None
 
         for window_id in self.read_property(self.root_window, "_NET_CLIENT_LIST_STACKING"):
@@ -68,7 +73,7 @@ class X11WindowWatcher(QObject):
                 )
                 if window_id == own_window_id:
                     if not on_screen:
-                        rectangles = None
+                        region = None
                         break
                     origin = self.root_window.translate_coords(window, 0, 0)
                     own_origin = (origin.x, origin.y)
@@ -90,16 +95,14 @@ class X11WindowWatcher(QObject):
             margin_left, margin_right, margin_top, margin_bottom = (
                 frame_size - shadow_size for frame_size, shadow_size in zip(frame, shadow)
             )
-            left = origin.x - own_origin[0]
-            top = origin.y - own_origin[1]
-            rectangles.append(
-                (
-                    left - margin_left,
-                    top - margin_top,
-                    left + geometry.width + margin_right,
-                    top + geometry.height + margin_bottom,
-                )
+            left = origin.x - own_origin[0] - margin_left
+            top = origin.y - own_origin[1] - margin_top
+            right = origin.x - own_origin[0] + geometry.width + margin_right
+            bottom = origin.y - own_origin[1] + geometry.height + margin_bottom
+            region += QRect(
+                QPoint(math.ceil(left / pixel_ratio), math.ceil(top / pixel_ratio)),
+                QPoint(math.floor(right / pixel_ratio) - 1, math.floor(bottom / pixel_ratio) - 1),
             )
 
         self.read_events()
-        return rectangles
+        return region
