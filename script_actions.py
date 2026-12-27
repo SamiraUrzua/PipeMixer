@@ -255,10 +255,21 @@ class MediaAction(ScriptAction):
 class DefaultDeviceAction(ScriptAction):
     kind = "default"
     label = "Set default device"
-    fields = ("device",)
+    fields = ("default", "device")
+
+    @classmethod
+    def supports_item(cls, store, item_id):
+        return not store.items[item_id].get("is_app", False)
+
+    @classmethod
+    def default_device_for(cls, store, item_id):
+        is_microphone = item_id in store.sources or store.items[item_id].get("is_virtual", False)
+        return DEFAULT_MICROPHONE if is_microphone else DEFAULT_SPEAKERS
 
     def describe(self):
-        return f"Set default: {self.device_name}"
+        if self.item is None:
+            return f"Set default: {self.device_name}"
+        return f"Set {DEFAULT_DEVICES[self.default_device_for(self.store, self.item_id)].lower()}: {self.device_name}"
 
     def run(self, manager, saved_settings):
         manager.set_default(self.item_id)

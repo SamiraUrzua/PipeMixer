@@ -94,6 +94,9 @@ class ActionDialog(QDialog):
         self.kind_box, self.device_box, self.target_box, self.control_box, self.mode_box = (
             QComboBox() for _ in range(5)
         )
+        self.default_box = QComboBox()
+        for default_device, label in DEFAULT_DEVICES.items():
+            self.default_box.addItem(label, default_device)
         self.value_field, self.duration_field = QDoubleSpinBox(), QDoubleSpinBox()
         self.duration_field.setRange(0, 3600)
         self.duration_field.setSuffix(" s")
@@ -121,7 +124,8 @@ class ActionDialog(QDialog):
         self.wait_box = QCheckBox("Wait until it ends before the next step")
         self.form.addRow("Action", self.kind_box)
         self.field_widgets = {}
-        for field, label, widget in (("device", "Device", self.device_box), ("target", "Target", self.target_box),
+        for field, label, widget in (("default", "Set", self.default_box),
+                                     ("device", "Device", self.device_box), ("target", "Target", self.target_box),
                                      ("control", "Setting", self.control_box), ("mode", "Do", self.mode_box),
                                      ("sound", "Sound", sound_row), ("outputs", "Outputs", self.outputs_list),
                                      ("value", "Value", self.value_field),
@@ -135,6 +139,7 @@ class ActionDialog(QDialog):
         for kind, action_class in SCRIPT_ACTIONS.items():
             self.kind_box.addItem(action_class.label, kind)
         self.kind_box.currentIndexChanged.connect(self.fill)
+        self.default_box.currentIndexChanged.connect(self.fill)
         self.device_box.currentIndexChanged.connect(self.fill_targets)
         self.target_box.currentIndexChanged.connect(self.fill_controls)
         self.control_box.currentIndexChanged.connect(self.fill_value)
@@ -143,6 +148,9 @@ class ActionDialog(QDialog):
             self.kind_box.setCurrentIndex(self.kind_box.findData(action["type"]))
         self.fill()
         if action:
+            if "default" in self.action_class.fields and action["item"] in store.items:
+                default_device = self.action_class.default_device_for(store, action["item"])
+                self.default_box.setCurrentIndex(self.default_box.findData(default_device))
             for combo_box, key in ((self.device_box, "item"), (self.target_box, self.action_class.target_key),
                                    (self.control_box, "control"), (self.mode_box, "mode")):
                 combo_box.setCurrentIndex(combo_box.findData(action.get(key)))
@@ -163,8 +171,12 @@ class ActionDialog(QDialog):
         for default_device in action_class.default_devices:
             self.device_box.addItem(DEFAULT_DEVICES[default_device], default_device)
         for item_id, item in self.store.items.items():
-            if action_class.supports_item(self.store, item_id):
-                self.device_box.addItem(item["display_name"], item_id)
+            if not action_class.supports_item(self.store, item_id):
+                continue
+            if "default" in action_class.fields:
+                if action_class.default_device_for(self.store, item_id) != self.default_box.currentData():
+                    continue
+            self.device_box.addItem(item["display_name"], item_id)
         self.device_box.blockSignals(False)
         self.mode_box.clear()
         for mode, label in action_class.mode_labels.items():
