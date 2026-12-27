@@ -7,6 +7,7 @@ import struct
 import threading
 from ctypes import CFUNCTYPE, POINTER, Structure, byref, c_char_p, c_int, c_size_t, c_uint32, c_uint64, c_void_p
 
+import numpy
 import pulsectl
 
 NODE_INTERFACE_TYPE = b"PipeWire:Interface:Node"
@@ -46,12 +47,14 @@ AUDIO_FORMAT_F32_LE = 0x11B
 AUDIO_CHANNEL_FRONT_LEFT = 3
 AUDIO_CHANNEL_FRONT_RIGHT = 4
 DIRECTION_INPUT = 0
+DIRECTION_OUTPUT = 1
 ANY_TARGET = 0xFFFFFFFF
 STREAM_FLAG_MAP_BUFFERS = 1 << 2
 
 PEAKS_PER_SECOND = 25
 PEAK_CHANNELS = 2
 SAMPLE_RATE = 48000
+SOUND_READ_MODE = 0x10
 
 
 class SpaDictItem(Structure):
@@ -208,9 +211,20 @@ class PwStreamEvents(Structure):
         ("add_buffer", c_void_p),
         ("remove_buffer", c_void_p),
         ("process", StreamProcessCallback),
-        ("drained", c_void_p),
+        ("drained", StreamProcessCallback),
         ("command", c_void_p),
         ("trigger_done", c_void_p),
+    ]
+
+
+class SoundInfo(Structure):
+    _fields_ = [
+        ("frame_count", ctypes.c_int64),
+        ("sample_rate", c_int),
+        ("channels", c_int),
+        ("format", c_int),
+        ("sections", c_int),
+        ("seekable", c_int),
     ]
 
 
@@ -233,6 +247,30 @@ def build_spa_dict(properties):
         *[SpaDictItem(key.encode(), value.encode()) for key, value in properties.items()]
     )
     return SpaDict(0, len(properties), items)
+
+
+def build_audio_format(sample_rate):
+    format_properties = b""
+    for key, value_type, value in (
+        (FORMAT_MEDIA_TYPE, SPA_TYPE_ID, struct.pack("=I", MEDIA_TYPE_AUDIO)),
+        (FORMAT_MEDIA_SUBTYPE, SPA_TYPE_ID, struct.pack("=I", MEDIA_SUBTYPE_RAW)),
+        (FORMAT_AUDIO_FORMAT, SPA_TYPE_ID, struct.pack("=I", AUDIO_FORMAT_F32_LE)),
+        (FORMAT_AUDIO_RATE, SPA_TYPE_INT, struct.pack("=I", sample_rate)),
+        (FORMAT_AUDIO_CHANNELS, SPA_TYPE_INT, struct.pack("=I", PEAK_CHANNELS)),
+        (
+            FORMAT_AUDIO_POSITION,
+            SPA_TYPE_ARRAY,
+            struct.pack("=IIII", 4, SPA_TYPE_ID, AUDIO_CHANNEL_FRONT_LEFT, AUDIO_CHANNEL_FRONT_RIGHT),
+        ),
+    ):
+        padded_value = value.ljust((len(value) + 7) // 8 * 8, b"\0")
+        format_properties += struct.pack("=IIII", key, 0, len(value), value_type) + padded_value
+    return (
+        struct.pack(
+            "=IIII", len(format_properties) + 8, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_FORMAT, PARAM_ID_ENUM_FORMAT
+        )
+        + format_properties
+    )
 
 
 class NodeCapture:
@@ -267,29 +305,8 @@ class NodeCapture:
         self.hook = SpaHook()
         library.pw_stream_add_listener(self.stream, byref(self.hook), byref(self.events), None)
 
-        format_properties = b""
-        for key, value_type, value in (
-            (FORMAT_MEDIA_TYPE, SPA_TYPE_ID, struct.pack("=I", MEDIA_TYPE_AUDIO)),
-            (FORMAT_MEDIA_SUBTYPE, SPA_TYPE_ID, struct.pack("=I", MEDIA_SUBTYPE_RAW)),
-            (FORMAT_AUDIO_FORMAT, SPA_TYPE_ID, struct.pack("=I", AUDIO_FORMAT_F32_LE)),
-            (FORMAT_AUDIO_RATE, SPA_TYPE_INT, struct.pack("=I", SAMPLE_RATE)),
-            (FORMAT_AUDIO_CHANNELS, SPA_TYPE_INT, struct.pack("=I", PEAK_CHANNELS)),
-            (
-                FORMAT_AUDIO_POSITION,
-                SPA_TYPE_ARRAY,
-                struct.pack("=IIII", 4, SPA_TYPE_ID, AUDIO_CHANNEL_FRONT_LEFT, AUDIO_CHANNEL_FRONT_RIGHT),
-            ),
-        ):
-            padded_value = value.ljust((len(value) + 7) // 8 * 8, b"\0")
-            format_properties += struct.pack("=IIII", key, 0, len(value), value_type) + padded_value
-        format_object = (
-            struct.pack(
-                "=IIII", len(format_properties) + 8, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_FORMAT, PARAM_ID_ENUM_FORMAT
-            )
-            + format_properties
-        )
         library.pw_stream_connect(
-            self.stream, DIRECTION_INPUT, ANY_TARGET, STREAM_FLAG_MAP_BUFFERS, (c_char_p * 1)(format_object), 1
+            self.stream, DIRECTION_INPUT, ANY_TARGET, STREAM_FLAG_MAP_BUFFERS, (c_char_p * 1)(build_audio_format(SAMPLE_RATE)), 1
         )
 
     def process(self, data):
@@ -309,6 +326,97 @@ class NodeCapture:
         if self.stream:
             self.library.pw_stream_destroy(self.stream)
             self.stream = None
+
+
+class SoundPlayback:
+    """A playback stream that PipeMixer links to the outputs that play the sound."""
+
+    def __init__(self, library, core, node_name, sound_path, volume, on_finished):
+        self.library = library
+        self.volume = volume
+        self.on_finished = on_finished
+        self.stream = None
+        self.reached_end = False
+
+        self.sound_library = ctypes.CDLL("libsndfile.so.1")
+        self.sound_library.sf_open.argtypes = [c_char_p, c_int, POINTER(SoundInfo)]
+        self.sound_library.sf_open.restype = c_void_p
+        self.sound_library.sf_readf_float.argtypes = [c_void_p, c_void_p, ctypes.c_int64]
+        self.sound_library.sf_readf_float.restype = ctypes.c_int64
+        self.sound_library.sf_strerror.argtypes = [c_void_p]
+        self.sound_library.sf_strerror.restype = c_char_p
+        self.sound_library.sf_close.argtypes = [c_void_p]
+
+        self.sound_info = SoundInfo()
+        self.sound_file = self.sound_library.sf_open(os.fsencode(sound_path), SOUND_READ_MODE, byref(self.sound_info))
+        if not self.sound_file:
+            details = self.sound_library.sf_strerror(None).decode(errors="replace")
+            raise RuntimeError(f"Could not play {os.path.basename(sound_path)}: {details}")
+
+        stream_properties = build_spa_dict(
+            {
+                "node.name": node_name,
+                "node.description": "PipeMixer sound",
+                "media.class": "Stream/Output/Audio",
+                "node.autoconnect": "false",
+                "state.restore-props": "false",
+            }
+        )
+        self.stream = library.pw_stream_new(
+            core, b"PipeMixer sound", library.pw_properties_new_dict(byref(stream_properties))
+        )
+        if not self.stream:
+            self.close()
+            raise RuntimeError("Could not create a sound stream")
+
+        self.events = PwStreamEvents(
+            process=StreamProcessCallback(self.process), drained=StreamProcessCallback(self.handle_drained)
+        )
+        self.hook = SpaHook()
+        library.pw_stream_add_listener(self.stream, byref(self.hook), byref(self.events), None)
+        library.pw_stream_connect(
+            self.stream,
+            DIRECTION_OUTPUT,
+            ANY_TARGET,
+            STREAM_FLAG_MAP_BUFFERS,
+            (c_char_p * 1)(build_audio_format(self.sound_info.sample_rate)),
+            1,
+        )
+
+    def process(self, data):
+        channels = self.sound_info.channels
+        while not self.reached_end:
+            buffer_address = self.library.pw_stream_dequeue_buffer(self.stream)
+            if not buffer_address:
+                return
+
+            block = ctypes.cast(buffer_address, POINTER(PwBuffer)).contents.buffer.contents.datas[0]
+            frame_limit = block.maximum_size // (PEAK_CHANNELS * 4) if block.data else 0
+            samples = numpy.zeros((frame_limit, channels), dtype=numpy.float32)
+            frame_count = self.sound_library.sf_readf_float(self.sound_file, samples.ctypes.data, frame_limit)
+            samples = samples[:frame_count]
+            stereo_samples = numpy.repeat(samples, 2, axis=1) if channels == 1 else samples[:, :PEAK_CHANNELS]
+            sound_bytes = (stereo_samples * self.volume).astype(numpy.float32).tobytes()
+            if sound_bytes:
+                ctypes.memmove(block.data, sound_bytes, len(sound_bytes))
+            chunk = block.chunk.contents
+            chunk.offset, chunk.size, chunk.stride = 0, len(sound_bytes), PEAK_CHANNELS * 4
+            self.library.pw_stream_queue_buffer(self.stream, buffer_address)
+
+            if frame_count < frame_limit or not frame_limit:
+                self.reached_end = True
+                self.library.pw_stream_flush(self.stream, True)
+
+    def handle_drained(self, data):
+        self.on_finished()
+
+    def close(self):
+        if self.stream:
+            self.library.pw_stream_destroy(self.stream)
+            self.stream = None
+        if self.sound_file:
+            self.sound_library.sf_close(self.sound_file)
+            self.sound_file = None
 
 
 class PipewireConnection:
@@ -355,6 +463,7 @@ class PipewireConnection:
         self.library.pw_stream_dequeue_buffer.argtypes = [c_void_p]
         self.library.pw_stream_dequeue_buffer.restype = c_void_p
         self.library.pw_stream_queue_buffer.argtypes = [c_void_p, c_void_p]
+        self.library.pw_stream_flush.argtypes = [c_void_p, ctypes.c_bool]
         self.library.pw_stream_destroy.argtypes = [c_void_p]
         self.library.pw_stream_destroy.restype = None
 
@@ -431,6 +540,9 @@ class PipewireConnection:
 
     def open_capture(self, node_id, allows_suspend):
         return NodeCapture(self.library, self.core, node_id, allows_suspend)
+
+    def play_sound(self, node_name, sound_path, volume, on_finished):
+        return SoundPlayback(self.library, self.core, node_name, sound_path, volume, on_finished)
 
     def destroy_object(self, object_id):
         self.registry_methods.destroy(self.registry_object, object_id)

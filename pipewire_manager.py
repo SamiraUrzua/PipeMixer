@@ -1,11 +1,14 @@
 import configparser
+import contextlib
 import json
 import re
 import subprocess
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QSocketNotifier, QStandardPaths, Qt, QTimer, Signal
+from jeepney import DBusAddress, DBusErrorResponse, MessageType, new_method_call
+from jeepney.io.blocking import open_dbus_connection
+from PySide6.QtCore import QObject, QSocketNotifier, QStandardPaths, Qt, QTimer, Signal
 from PySide6.QtGui import QIcon
 
 import filters
@@ -24,7 +27,6 @@ REFRESH_DELAY_MILLISECONDS = 20
 PULSE_UPDATE_DELAY_MILLISECONDS = 20
 RECONNECT_DELAY_MILLISECONDS = 1000
 SOUND_LINK_DELAY_MILLISECONDS = 20
-PROCESS_TIMEOUT_MILLISECONDS = 1000
 MEDIA_PLAYER_TIMEOUT_SECONDS = 1
 MEDIA_PLAYER_NAME_PREFIX = "org.mpris.MediaPlayer2."
 MEDIA_PLAYER_PATH = "/org/mpris/MediaPlayer2"
@@ -44,6 +46,7 @@ class PipewireManager(QObject):
     problem = Signal(str)
     pulse_changed = Signal()
     disconnected = Signal()
+    sound_finished = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -112,6 +115,8 @@ class PipewireManager(QObject):
             cache.clear()
         self.changed.emit()
         AudioTap.close_all()
+        for node_name in list(self.sounds):
+            self.finish_sound(node_name)
         self.close_connections()
         self.reconnect_timer.start()
 
@@ -284,27 +289,17 @@ class PipewireManager(QObject):
             raise RuntimeError(f"No output is available to play {Path(sound_path).name}")
 
         node_name = f"{SOUND_NAME_PREFIX}{uuid.uuid4().hex}"
-        properties = {"node.name": node_name, "node.description": "PipeMixer sound", "state.restore-props": "false"}
-        process = QProcess(self)
-
-        def finish(*_):
-            del self.sounds[node_name]
-            if process.exitStatus() == QProcess.ExitStatus.NormalExit and process.exitCode():
-                details = bytes(process.readAllStandardError()).decode(errors="replace").strip()
-                self.problem.emit(f"Could not play {Path(sound_path).name}: {details}")
-            process.deleteLater()
-
-        process.finished.connect(finish)
-        process.start(
-            "pw-play",
-            ["--target", "0", "--volume", f"{volume ** 3:.6f}", "--properties", json.dumps(properties), sound_path],
+        playback = self.pipewire.play_sound(
+            node_name, sound_path, volume ** 3, lambda: QTimer.singleShot(0, lambda: self.finish_sound(node_name))
         )
-        if not process.waitForStarted(PROCESS_TIMEOUT_MILLISECONDS):
-            process.deleteLater()
-            raise RuntimeError("Could not start pw-play. Install the PipeWire command line tools.")
+        self.sounds[node_name] = {"playback": playback, "output_ids": output_ids}
+        return node_name
 
-        self.sounds[node_name] = {"process": process, "output_ids": output_ids}
-        return process
+    def finish_sound(self, node_name):
+        sound = self.sounds.pop(node_name, None)
+        if sound is not None:
+            sound["playback"].close()
+            self.sound_finished.emit(node_name)
 
     def control_media(self, item_id, mode):
         item = self.store.items[item_id]
@@ -316,12 +311,13 @@ class PipewireManager(QObject):
             app_process_ids.add(int(properties.get("application.process.id", 0)))
         app_word_sets = [set(re.findall(r"\w+", app_name.casefold())) for app_name in app_names if app_name]
 
-        def call(service, path, interface, method, *arguments):
-            command = ["busctl", "--user", "--json=short", f"--timeout={MEDIA_PLAYER_TIMEOUT_SECONDS}", "call"]
-            reply = subprocess.run(
-                [*command, service, path, interface, method, *arguments], check=True, capture_output=True, text=True
-            ).stdout
-            return json.loads(reply)["data"] if reply.strip() else []
+        def call(service, path, interface, method, signature=None, *arguments):
+            message = new_method_call(DBusAddress(path, service, interface), method, signature, arguments)
+            with contextlib.closing(open_dbus_connection()) as connection:
+                reply = connection.send_and_get_reply(message, timeout=MEDIA_PLAYER_TIMEOUT_SECONDS)
+            if reply.header.message_type == MessageType.error:
+                raise DBusErrorResponse(reply)
+            return reply.body
 
         playback_states = {}
         player_process_ids = {}
@@ -336,14 +332,14 @@ class PipewireManager(QObject):
                 description = call(*player_properties, "GetAll", "s", MEDIA_PLAYER_INTERFACE)[0]
                 playback_state = call(
                     *player_properties, "Get", "ss", MEDIA_PLAYBACK_INTERFACE, "PlaybackStatus"
-                )[0]["data"]
-            except subprocess.CalledProcessError:
+                )[0][1]
+            except (DBusErrorResponse, TimeoutError):
                 continue
 
             playback_states[player] = playback_state
             player_process_ids[player] = process_id
             player_names = [player.removeprefix(MEDIA_PLAYER_NAME_PREFIX).split(".")[0]]
-            player_names += [description[key]["data"] for key in ("Identity", "DesktopEntry") if key in description]
+            player_names += [description[key][1] for key in ("Identity", "DesktopEntry") if key in description]
             for player_name in player_names:
                 player_words = set(re.findall(r"\w+", player_name.casefold()))
                 if player_words and any(player_words <= app_words for app_words in app_word_sets):
@@ -698,9 +694,9 @@ class PipewireManager(QObject):
 
     def close(self):
         self.reconnect_timer.stop()
-        for sound in list(self.sounds.values()):
-            sound["process"].kill()
-            sound["process"].waitForFinished(PROCESS_TIMEOUT_MILLISECONDS)
+        for sound in self.sounds.values():
+            sound["playback"].close()
+        self.sounds.clear()
         self.priority_controller.close()
         self.filter_controller.close()
         self.refresh_timer.stop()

@@ -75,6 +75,15 @@ QComboBox QAbstractItemView {
     selection-background-color: #343a63; selection-color: #ffffff;
 }
 
+QPlainTextEdit {
+    background: #0f1116; border: 1px solid #2c3140; border-radius: 8px; padding: 6px;
+    selection-background-color: #343a63; selection-color: #ffffff;
+}
+QPlainTextEdit:focus { border-color: #8b93ff; }
+#codeEditor { font-family: monospace; font-size: 13px; }
+#codeEditor QComboBox { font-size: 12px; min-height: 0; padding: 0 4px; }
+#scriptMessage { color: #ff6b6b; }
+
 /* Volume slider */
 QSlider { background: transparent; min-height: 22px; max-height: 22px; }
 QSlider::groove:horizontal { height: 6px; background: #2c3140; border-radius: 3px; }
@@ -126,6 +135,7 @@ QMenu::indicator:checked, QCheckBox::indicator:checked, QListWidget::indicator:c
 }
 QMenu::indicator { margin-left: 6px; }
 QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px; }
 QMenu#settingsMenu, QMenu#windowsMenu { padding: 4px 0; }
 QMenu#settingsMenu::item { padding: 6px 36px 6px 0; border-radius: 0; }
 QMenu#settingsMenu::indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 12px; margin-left: 0; }

@@ -158,7 +158,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().aboutToQuit.connect(self.hotkeys.close)
         self.bind_hotkeys()
         self.filters_manager_window = FiltersManagerWindow(pipewire_manager)
-        self.scripts_window = ScriptsWindow(pipewire_manager.store, self.script_runner, self.bind_hotkeys)
+        self.scripts_window = ScriptsWindow(pipewire_manager, self.script_runner, self.bind_hotkeys)
 
     def refresh(self):
         if ReorderContainer.drag_in_progress:

@@ -8,6 +8,7 @@ CONFIG_DIRECTORY = Path.home() / ".config" / "pipemixer"
 STORE_PATH = CONFIG_DIRECTORY / "store.json"
 SAVE_DELAY_MILLISECONDS = 1000
 DEFAULT_PRIORITY = {"source_ids": [], "trigger_level": -40, "lowered_volume": 0.5, "restore_seconds": 1}
+NEW_SCRIPT_CODE = "function pressed()\nend\n\nfunction released()\nend\n"
 
 
 def write_file(path, content):
@@ -24,6 +25,8 @@ class Store:
             "outputs": {},
             "connections": [],
             "scripts": [],
+            "simple_scripts": True,
+            "sounds": {},
             "window_size": None,
             "filters_window_size": None,
             "filters_meter_height": None,
@@ -164,19 +167,31 @@ class Store:
         ]
         self.save_later()
 
-    def add_script(self):
+    def device_kind(self, item_id):
+        if item_id in self.outputs:
+            return "output"
+        return "app" if self.sources[item_id].get("is_app") else "microphone"
+
+    def add_script(self, name="New script", code=NEW_SCRIPT_CODE, release_waits=False):
         self.scripts.append({
             "id": str(uuid.uuid4()),
-            "name": "New script",
+            "name": name,
             "hotkey": "",
             "hotkey_code": None,
             "blocks_input": True,
-            "trigger": "press",
-            "release_waits": False,
-            "actions": [],
-            "release_actions": [],
+            "release_waits": release_waits,
+            "code": code,
         })
         self.save_later()
+
+    def add_sound(self, sound_path):
+        for sound_id, saved_path in self.data["sounds"].items():
+            if saved_path == sound_path:
+                return sound_id
+        sound_id = str(uuid.uuid4())
+        self.data["sounds"][sound_id] = sound_path
+        self.save_later()
+        return sound_id
 
     def remove_script(self, script_id):
         self.data["scripts"] = [script for script in self.scripts if script["id"] != script_id]

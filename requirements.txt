@@ -3,3 +3,4 @@ numpy
 pulsectl
 python-xlib
 jeepney
+lupa>=2.7
