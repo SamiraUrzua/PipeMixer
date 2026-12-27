@@ -1,4 +1,4 @@
-from PySide6.QtCore import Property, QEvent, QRectF, Qt, QTimer
+from PySide6.QtCore import Property, QEvent, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget
 
@@ -7,6 +7,7 @@ from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContai
 from filters_window import FiltersWindow
 from peak_meter import PeakMeter
 from pipewire_manager import MAXIMUM_VOLUME_PERCENT
+from priority_popup import PriorityPopup
 
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 
@@ -107,6 +108,11 @@ class DeviceWidget(DraggableFrame):
             self.sources_menu = QMenu(self)
             self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
             section_button.setMenu(self.sources_menu)
+            self.priority_button = QPushButton("Priority")
+            self.priority_button.setObjectName("filtersButton")
+            self.priority_button.setProperty("role", "card")
+            self.priority_button.setToolTip("Lower the other sources while the chosen ones are heard")
+            self.priority_button.clicked.connect(self.open_priority_popup)
         else:
             section_button = QPushButton("Filters")
             section_button.setObjectName("filtersButton")
@@ -118,6 +124,8 @@ class DeviceWidget(DraggableFrame):
 
         section_row.addWidget(self.section_toggle)
         section_row.addStretch()
+        if self.is_output:
+            section_row.addWidget(self.priority_button)
         section_row.addWidget(section_button)
         card_layout.addLayout(section_row)
 
@@ -207,16 +215,21 @@ class DeviceWidget(DraggableFrame):
                 for connection in self.store.connections
                 if connection["output_id"] == self.item_id
             ]
+            is_lowering = self.pipewire_manager.priority_controller.is_lowering(self.item_id)
+            self.priority_button.setText("Lowering" if is_lowering else "Priority")
+            self.priority_button.setVisible(not collapsed)
+            highlighted_button, is_active = self.priority_button, self.store.has_priority(self.item_id)
         else:
             rows = [
                 (entry["id"], filters.filter_definition(entry["type"])[0], None, entry["enabled"], False)
                 for entry in item.get("filters", [])
             ]
-            has_active_filters = self.store.has_active_filters(self.item_id)
-            if self.section_button.property("active") != has_active_filters:
-                self.section_button.setProperty("active", has_active_filters)
-                self.section_button.style().unpolish(self.section_button)
-                self.section_button.style().polish(self.section_button)
+            highlighted_button, is_active = self.section_button, self.store.has_active_filters(self.item_id)
+
+        if highlighted_button.property("active") != is_active:
+            highlighted_button.setProperty("active", is_active)
+            highlighted_button.style().unpolish(highlighted_button)
+            highlighted_button.style().polish(highlighted_button)
 
         expanded = item.get(self.section_open_key, False) and bool(rows)
         self.section_toggle.setText(f"{self.section_title} ({len(rows)})")
@@ -317,6 +330,17 @@ class DeviceWidget(DraggableFrame):
 
     def send_volume(self):
         self.pipewire_manager.set_volume(self.item_id, self.volume_slider.value() / 100)
+
+    def open_priority_popup(self):
+        popup = PriorityPopup(self.pipewire_manager, self.item_id, self)
+        popup.adjustSize()
+        button = self.priority_button
+        position = button.mapToGlobal(QPoint(button.width() - popup.width(), button.height() + 4))
+        screen_area = self.screen().availableGeometry()
+        position.setX(max(position.x(), screen_area.left()))
+        position.setY(min(position.y(), screen_area.bottom() - popup.height()))
+        popup.move(position)
+        popup.show()
 
     def fill_sources_menu(self):
         self.sources_menu.clear()

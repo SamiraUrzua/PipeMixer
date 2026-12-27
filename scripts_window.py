@@ -111,7 +111,7 @@ class ActionDialog(QDialog):
         self.device_box.blockSignals(True)
         self.device_box.clear()
         for item_id, item in self.store.items.items():
-            if action_class.target_key is None or action_class.available_targets(self.store, item_id):
+            if action_class.supports_item(self.store, item_id):
                 self.device_box.addItem(item["display_name"], item_id)
         self.device_box.blockSignals(False)
         self.mode_box.clear()

@@ -1,5 +1,6 @@
 import configparser
 import json
+import re
 import subprocess
 import uuid
 from pathlib import Path
@@ -10,6 +11,7 @@ from PySide6.QtGui import QIcon
 import filters
 from audio_bindings import METER_NAME_PREFIX, PeakStreams, PipewireConnection, PulseControl
 from audio_tap import AudioTap
+from priority import PriorityController
 from store import Store, write_file
 
 VIRTUAL_MIC_CONFIGURATION_DIRECTORY = Path.home() / ".config" / "pipewire" / "pipewire.conf.d"
@@ -23,6 +25,12 @@ PULSE_UPDATE_DELAY_MILLISECONDS = 20
 RECONNECT_DELAY_MILLISECONDS = 1000
 SOUND_LINK_DELAY_MILLISECONDS = 20
 PROCESS_TIMEOUT_MILLISECONDS = 1000
+MEDIA_PLAYER_TIMEOUT_SECONDS = 1
+MEDIA_PLAYER_NAME_PREFIX = "org.mpris.MediaPlayer2."
+MEDIA_PLAYER_PATH = "/org/mpris/MediaPlayer2"
+MEDIA_PLAYER_INTERFACE = "org.mpris.MediaPlayer2"
+MEDIA_PLAYBACK_INTERFACE = "org.mpris.MediaPlayer2.Player"
+DBUS_SERVICE = ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus")
 FALLBACK_ICONS_BY_MEDIA_CLASS = {
     "Audio/Source": "audio-input-microphone",
     "Audio/Source/Virtual": "audio-input-microphone",
@@ -52,6 +60,7 @@ class PipewireManager(QObject):
         self.default_node_names = {}
         self.sink_ports = {}
         self.sounds = {}
+        self.controlled_players = {}
         self.reported_waiting = False
 
         self.reconcile_timer = self.create_timer(RECONCILE_DELAY_MILLISECONDS, self.reconcile)
@@ -60,6 +69,7 @@ class PipewireManager(QObject):
         self.reconnect_timer = self.create_timer(RECONNECT_DELAY_MILLISECONDS, self.connect_to_pipewire)
         self.sound_link_timer = self.create_timer(SOUND_LINK_DELAY_MILLISECONDS, self.reconcile)
         self.filter_controller = filters.FilterController(self)
+        self.priority_controller = PriorityController(self)
 
         self.pulse_changed.connect(self.pulse_timer.start, Qt.ConnectionType.QueuedConnection)
         self.disconnected.connect(self.handle_disconnected, Qt.ConnectionType.QueuedConnection)
@@ -288,6 +298,93 @@ class PipewireManager(QObject):
         self.sounds[node_name] = {"process": process, "output_ids": output_ids}
         return process
 
+    def control_media(self, item_id, mode):
+        item = self.store.items[item_id]
+        app_names = {item["node_name"], item.get("device_name"), item["icon"]}
+        app_process_ids = set()
+        for node_id in self.nodes_for_item(item_id):
+            properties = self.nodes[node_id]
+            app_names.update((properties.get("application.name"), properties.get("application.process.binary")))
+            app_process_ids.add(int(properties.get("application.process.id", 0)))
+        app_word_sets = [set(re.findall(r"\w+", app_name.casefold())) for app_name in app_names if app_name]
+
+        def call(service, path, interface, method, *arguments):
+            command = ["busctl", "--user", "--json=short", f"--timeout={MEDIA_PLAYER_TIMEOUT_SECONDS}", "call"]
+            reply = subprocess.run(
+                [*command, service, path, interface, method, *arguments], check=True, capture_output=True, text=True
+            ).stdout
+            return json.loads(reply)["data"] if reply.strip() else []
+
+        playback_states = {}
+        player_process_ids = {}
+        players_matched_by_name = []
+        for player in call(*DBUS_SERVICE, "ListNames")[0]:
+            if not player.startswith(MEDIA_PLAYER_NAME_PREFIX) or player == f"{MEDIA_PLAYER_NAME_PREFIX}playerctld":
+                continue
+
+            player_properties = (player, MEDIA_PLAYER_PATH, "org.freedesktop.DBus.Properties")
+            try:
+                process_id = call(*DBUS_SERVICE, "GetConnectionUnixProcessID", "s", player)[0]
+                description = call(*player_properties, "GetAll", "s", MEDIA_PLAYER_INTERFACE)[0]
+                playback_state = call(
+                    *player_properties, "Get", "ss", MEDIA_PLAYBACK_INTERFACE, "PlaybackStatus"
+                )[0]["data"]
+            except subprocess.CalledProcessError:
+                continue
+
+            playback_states[player] = playback_state
+            player_process_ids[player] = process_id
+            player_names = [player.removeprefix(MEDIA_PLAYER_NAME_PREFIX).split(".")[0]]
+            player_names += [description[key]["data"] for key in ("Identity", "DesktopEntry") if key in description]
+            for player_name in player_names:
+                player_words = set(re.findall(r"\w+", player_name.casefold()))
+                if player_words and any(player_words <= app_words for app_words in app_word_sets):
+                    players_matched_by_name.append(player)
+                    break
+
+        players_matched_by_process = set()
+        for process_id in app_process_ids:
+            while process_id > 1:
+                owned_players = {
+                    player for player, owner_id in player_process_ids.items() if owner_id == process_id
+                }
+                if owned_players:
+                    players_matched_by_process |= owned_players
+                    break
+                try:
+                    process_status = Path(f"/proc/{process_id}/stat").read_text(errors="replace")
+                except OSError:
+                    break
+                process_id = int(process_status.rpartition(")")[2].split()[1])
+
+        previous_players = [
+            player for player in self.controlled_players.get(item_id, []) if player in playback_states
+        ]
+        players = players_matched_by_process or previous_players or players_matched_by_name
+        if not players:
+            if mode == "pause" and not app_process_ids:
+                return
+            raise RuntimeError(f"No media player found for {item['display_name']}")
+
+        playing_players = [player for player in players if playback_states[player] == "Playing"]
+        if mode == "toggle":
+            mode = "pause" if playing_players else "play"
+
+        if mode == "pause":
+            method, target_players = "Pause", playing_players
+        elif playing_players:
+            return
+        else:
+            method = "Play"
+            target_players = [player for player in previous_players if player in players]
+            if not target_players:
+                target_players = sorted(players, key=lambda player: playback_states[player] != "Paused")[:1]
+
+        if target_players:
+            self.controlled_players[item_id] = target_players
+        for player in target_players:
+            call(player, MEDIA_PLAYER_PATH, MEDIA_PLAYBACK_INTERFACE, method)
+
     def available_nodes(self, section):
         media_classes = SOURCE_MEDIA_CLASSES if section == "sources" else ("Audio/Sink",)
         used_devices = {(item["node_name"], item.get("port_name")) for item in self.store.items.values()}
@@ -402,13 +499,24 @@ class PipewireManager(QObject):
 
     def remove_item(self, item_id):
         item = self.store.items[item_id]
+        for connection in list(self.store.connections):
+            if item_id in (connection["source_id"], connection["output_id"]):
+                self.remove_connection(connection["source_id"], connection["output_id"])
+        for output_id in self.store.outputs:
+            priority_source_ids = self.store.priority(output_id)["source_ids"]
+            if item_id in priority_source_ids:
+                self.priority_controller.set_sources(
+                    output_id, [source_id for source_id in priority_source_ids if source_id != item_id]
+                )
+
+        had_service = bool(item.get("filters")) or self.store.has_priority(item_id)
         if item.get("is_virtual"):
             self.virtual_mic_configuration_path(item["node_name"]).unlink(missing_ok=True)
             for node_id in self.nodes_for_item(item_id):
                 self.pipewire.destroy_object(node_id)
 
         self.store.remove_item(item_id)
-        if item.get("filters"):
+        if had_service:
             self.filter_controller.update_service(item_id, item["display_name"], [])
         self.refresh_ui()
 
@@ -432,6 +540,18 @@ class PipewireManager(QObject):
         self.refresh_ui()
 
     def remove_connection(self, source_id, output_id):
+        source_node_ids = self.source_nodes(source_id)
+        lowered_pairs = set(
+            self.node_port_pairs(source_node_ids, self.nodes_named(filters.capture_name(output_id)))
+        )
+        lowered_link_ids = [link_id for link_id, pair in self.links.items() if pair in lowered_pairs]
+        if lowered_link_ids:
+            direct_pairs = set(self.node_port_pairs(source_node_ids, self.active_nodes(output_id)))
+            for pair in direct_pairs - set(self.links.values()):
+                self.pipewire.create_link(*pair)
+            for link_id in lowered_link_ids:
+                self.pipewire.destroy_object(link_id)
+
         self.store.remove_connection(source_id, output_id)
         self.refresh_ui()
 
@@ -475,13 +595,31 @@ class PipewireManager(QObject):
         for connection in self.store.connections:
             source_id, output_id = connection["source_id"], connection["output_id"]
             output_node_ids = self.nodes_for_item(output_id)
-            pairs = self.node_port_pairs(self.source_nodes(source_id), output_node_ids)
+            lowered_node_ids = self.nodes_named(filters.capture_name(output_id))
+            is_lowered = (
+                self.store.has_priority(output_id)
+                and source_id not in self.store.priority(output_id)["source_ids"]
+                and bool(lowered_node_ids)
+            )
+            pairs = self.node_port_pairs(
+                self.source_nodes(source_id), lowered_node_ids if is_lowered else output_node_ids
+            )
             if self.is_port_active(output_id):
                 (wanted_pairs if connection["enabled"] else unwanted_pairs).update(pairs)
+                possible_node_ids = [*output_node_ids, *lowered_node_ids]
+                if lowered_node_ids:
+                    unwanted_pairs.update(self.node_port_pairs(self.source_nodes(source_id), possible_node_ids))
                 if self.store.has_filters(source_id):
-                    unwanted_pairs.update(self.node_port_pairs(self.nodes_for_item(source_id), output_node_ids))
+                    unwanted_pairs.update(self.node_port_pairs(self.nodes_for_item(source_id), possible_node_ids))
             elif connection["enabled"] and self.store.outputs[output_id]["node_name"] in switched_sink_names:
                 unwanted_pairs.update(pairs)
+
+        for output_id in self.store.outputs:
+            if self.store.has_priority(output_id):
+                pairs = self.node_port_pairs(
+                    self.nodes_named(filters.filtered_name(output_id)), self.nodes_for_item(output_id)
+                )
+                (wanted_pairs if self.is_port_active(output_id) else unwanted_pairs).update(pairs)
 
         # PipeMixer also feeds each mic into its filter
         for item_id in self.store.sources:
@@ -511,6 +649,7 @@ class PipewireManager(QObject):
     def handle_node_added(self, node_id, properties):
         self.nodes[node_id] = properties
         self.filter_controller.send_values(node_id, properties.get("node.name"))
+        self.priority_controller.handle_node_added(properties.get("node.name"))
         self.pulse_timer.start()
         self.reconcile_timer.start()
         if self.sounds:
@@ -554,6 +693,7 @@ class PipewireManager(QObject):
         for sound in list(self.sounds.values()):
             sound["process"].kill()
             sound["process"].waitForFinished(PROCESS_TIMEOUT_MILLISECONDS)
+        self.priority_controller.close()
         self.filter_controller.close()
         self.refresh_timer.stop()
         self.store.save()

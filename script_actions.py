@@ -8,6 +8,7 @@ from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 MAXIMUM_VOLUME = MAXIMUM_VOLUME_PERCENT / 100
 SWITCH_LABELS = {"on": "On", "off": "Off", "toggle": "Toggle"}
 VOLUME_LABELS = {"set": "Set to", "up": "Raise by", "down": "Lower by"}
+MEDIA_LABELS = {"pause": "Pause", "play": "Play", "toggle": "Toggle"}
 
 
 def switched(mode, current):
@@ -35,6 +36,10 @@ class ScriptAction:
     @classmethod
     def available_targets(cls, store, item_id):
         return []
+
+    @classmethod
+    def supports_item(cls, store, item_id):
+        return cls.target_key is None or bool(cls.available_targets(store, item_id))
 
     def describe(self):
         raise NotImplementedError
@@ -214,6 +219,23 @@ class SoundAction(ScriptAction):
         return process.finished if self.settings["wait"] else None
 
 
+class MediaAction(ScriptAction):
+    kind = "media"
+    label = "Media playback"
+    fields = ("device", "mode")
+    mode_labels = MEDIA_LABELS
+
+    @classmethod
+    def supports_item(cls, store, item_id):
+        return store.items[item_id].get("is_app", False)
+
+    def describe(self):
+        return f"Media playback, {self.device_name}: {self.mode_labels[self.settings['mode']]}"
+
+    def run(self, manager, saved_settings):
+        manager.control_media(self.item_id, self.settings["mode"])
+
+
 class DefaultDeviceAction(ScriptAction):
     kind = "default"
     label = "Set default device"
@@ -249,7 +271,7 @@ SCRIPT_ACTIONS = {
     action_class.kind: action_class
     for action_class in (
         MuteAction, VolumeAction, FilterSwitchAction, FilterSettingAction, SaveFilterAction, RestoreFilterAction,
-        ConnectionAction, SoundAction, DefaultDeviceAction, DelayAction,
+        ConnectionAction, SoundAction, MediaAction, DefaultDeviceAction, DelayAction,
     )
 }
 

@@ -7,6 +7,7 @@ from PySide6.QtCore import QTimer
 CONFIG_DIRECTORY = Path.home() / ".config" / "pipemixer"
 STORE_PATH = CONFIG_DIRECTORY / "store.json"
 SAVE_DELAY_MILLISECONDS = 1000
+DEFAULT_PRIORITY = {"source_ids": [], "trigger_level": -40, "lowered_volume": 0.5, "restore_seconds": 1}
 
 
 def write_file(path, content):
@@ -69,6 +70,16 @@ class Store:
 
     def has_active_filters(self, item_id):
         return any(entry["enabled"] for entry in self.items[item_id].get("filters", []))
+
+    def priority(self, output_id):
+        return {**DEFAULT_PRIORITY, **self.outputs[output_id].get("priority", {})}
+
+    def has_priority(self, output_id):
+        return output_id in self.outputs and bool(self.priority(output_id)["source_ids"])
+
+    def set_priority(self, output_id, **changes):
+        self.outputs[output_id]["priority"] = {**self.priority(output_id), **changes}
+        self.save_later()
 
     def set_setting(self, setting_name, value):
         self.data[setting_name] = value

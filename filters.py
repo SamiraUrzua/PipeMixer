@@ -14,6 +14,7 @@ CONFIGS = CONFIG_DIRECTORY / "filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
 CAPTURE_NAME_PREFIX = "pipemixer_capture_"
 FILTERED_NAME_PREFIX = "pipemixer_filter_"
+PRIORITY_GAIN_ID = "priority"
 FILTER_SAVE_DELAY_MILLISECONDS = 500
 RAMP_INTERVAL_MILLISECONDS = 20
 SWITCH_FADE_SECONDS = 0.1
@@ -423,8 +424,13 @@ class FilterController(QObject):
                 if value != previous_entry["values"].get(control):
                     self.set_filter_value(item_id, row, control, value)
 
+    def service_chain(self, item_id):
+        if self.store.has_priority(item_id):
+            return [{"id": PRIORITY_GAIN_ID, "type": "gain", "enabled": True, "values": {"Mult": 0}}]
+        return self.store.sources.get(item_id, {}).get("filters", [])
+
     def needs_restart(self, item_id, applied_chain):
-        current_chain = self.store.sources.get(item_id, {}).get("filters", [])
+        current_chain = self.service_chain(item_id)
         current_filters, applied_filters = (
             [(entry["id"], entry["type"], entry["enabled"] and not is_installed(entry["type"])) for entry in chain]
             for chain in (current_chain, applied_chain)
@@ -435,9 +441,8 @@ class FilterController(QObject):
         if item_id in self.applying_chains:
             return
 
-        source = self.store.sources.get(item_id, {})
-        chain = copy.deepcopy(source.get("filters", []))
-        is_app = source.get("is_app", False)
+        chain = copy.deepcopy(self.service_chain(item_id))
+        is_app = self.store.items.get(item_id, {}).get("is_app", item_id in self.store.outputs)
         self.applying_chains[item_id] = chain
 
         def finish(error):
@@ -450,7 +455,10 @@ class FilterController(QObject):
                 self.save_timer.start()
             else:
                 details = str(getattr(error, "stderr", None) or error)
-                if item is None:
+                if item_id in self.store.outputs:
+                    self.store.set_priority(item_id, source_ids=[])
+                    self.manager.problem.emit(f"Could not change the priority of {display_name}: {details}")
+                elif item is None:
                     config_path(item_id).unlink(missing_ok=True)
                     self.manager.problem.emit(f"Could not stop the filters of {display_name}: {details}")
                 else:
@@ -585,9 +593,10 @@ class FilterController(QObject):
         self.worker.join(WORKER_CLOSE_TIMEOUT_SECONDS)
         for item_id, applied_chain in self.applying_chains.items():
             if self.needs_restart(item_id, applied_chain) and not self.worker.is_alive():
-                item = self.store.sources.get(item_id, {})
+                item = self.store.items.get(item_id, {})
+                is_app = item.get("is_app", item_id in self.store.outputs)
                 try:
-                    apply(item_id, item.get("display_name", ""), item.get("filters", []), item.get("is_app", False))
+                    apply(item_id, item.get("display_name", ""), self.service_chain(item_id), is_app)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                     print(f"Could not update the filters: {error}")
         self.unsaved_item_ids.update(self.applying_chains)
