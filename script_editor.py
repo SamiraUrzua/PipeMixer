@@ -289,8 +289,17 @@ class ScriptEditor(QPlainTextEdit):
         self.textChanged.connect(self.update_definition_boxes)
         self.cursorPositionChanged.connect(self.follow_cursor)
         self.updateRequest.connect(self.place_definition_boxes)
+        manager.changed.connect(self.refresh_choices)
         self.wheel_distance = 0
         self.set_font_size(DEFAULT_FONT_SIZE)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.update_definition_boxes()
+
+    def refresh_choices(self):
+        if self.isVisible():
+            self.update_definition_boxes()
 
     def set_font_size(self, font_size):
         self.font_size = min(max(font_size, MINIMUM_FONT_SIZE), MAXIMUM_FONT_SIZE)
@@ -418,15 +427,19 @@ class ScriptEditor(QPlainTextEdit):
             row = end_row
         self.replace_lines(row, end_row, new_lines)
 
-    def definition_choices(self, line):
-        source = read_definitions(self.code_lines()).get(line.values.get("source"))
+    def definition_choices(self, line, code_lines):
+        source = read_definitions(code_lines).get(line.values.get("source"))
         return input_choices(self.manager, line.mode, source.chosen_id if source else None)
 
     def update_definition_boxes(self):
         definitions = []
         if self.script is not None:
-            lines = enumerate(map(read_line, self.code_lines()))
-            definitions = [(row, line) for row, line in lines if is_definition(line)]
+            code_lines = self.code_lines()
+            definitions = [
+                (row, line, self.definition_choices(line, code_lines))
+                for row, line in enumerate(map(read_line, code_lines))
+                if is_definition(line)
+            ]
         if definitions == self.shown_definitions:
             return
 
@@ -435,10 +448,9 @@ class ScriptEditor(QPlainTextEdit):
             definition_box.hide()
             definition_box.deleteLater()
         self.definition_boxes = {}
-        for row, line in definitions:
+        for row, line, choices in definitions:
             definition_box = self.definition_boxes[row] = DefinitionBox(self.viewport())
             definition_box.setPlaceholderText("Choose\u2026")
-            choices = self.definition_choices(line)
             suffix = f" of {line.values['source']}" if line.mode == "filter" else ""
             definition_box.addItems([f"{text}{suffix}" for text, _, _ in choices])
             if line.mode == "sound":
@@ -470,7 +482,7 @@ class ScriptEditor(QPlainTextEdit):
         line = read_line(code_lines[row]) if row < len(code_lines) else None
         if not is_definition(line):
             return
-        choices = self.definition_choices(line)
+        choices = self.definition_choices(line, code_lines)
         if choice_row < len(choices):
             choice = choices[choice_row]
         else:
