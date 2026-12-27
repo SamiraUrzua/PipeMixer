@@ -257,6 +257,10 @@ class FiltersWindow(QWidget):
             QMessageBox.warning(self, "Filters", message)
 
     def closeEvent(self, event):
+        if FiltersWindow.current is not self:
+            super().closeEvent(event)
+            return
+
         self.manager.changed.disconnect(self.update_meter)
         self.filter_controller.failed.disconnect(self.show_failure)
         self.filter_controller.values_changed.disconnect(self.show_current_values)

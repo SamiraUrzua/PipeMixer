@@ -1,10 +1,13 @@
+import ctypes
 import subprocess
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QRegion
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
+from Xlib import X
+from Xlib.display import Display
 
 import hotkeys
 from card_controls import ReorderContainer
@@ -22,7 +25,20 @@ STARTUP_ARGUMENT = "--startup"
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "pipemixer.desktop"
 
 
+class XcbClientMessage(ctypes.Structure):
+    _fields_ = [
+        ("response_type", ctypes.c_uint8),
+        ("format", ctypes.c_uint8),
+        ("sequence", ctypes.c_uint16),
+        ("window", ctypes.c_uint32),
+        ("type", ctypes.c_uint32),
+        ("data", ctypes.c_uint32 * 5),
+    ]
+
+
 class MainWindow(QMainWindow):
+    close_request_atoms = None
+
     def __init__(self, pipewire_manager):
         super().__init__()
         self.setObjectName("mainWindow")
@@ -35,6 +51,9 @@ class MainWindow(QMainWindow):
         if QGuiApplication.platformName() == "xcb":
             self.window_watcher = X11WindowWatcher(self)
             self.window_watcher.changed.connect(self.pause_unseen_meters)
+            display = Display()
+            self.close_request_atoms = (display.intern_atom("WM_PROTOCOLS"), display.intern_atom("WM_DELETE_WINDOW"))
+            display.close()
 
         self.menuBar().setNativeMenuBar(False)
         settings_menu = self.menuBar().addMenu("Settings")
@@ -308,6 +327,16 @@ class MainWindow(QMainWindow):
         except (OSError, subprocess.SubprocessError) as error:
             details = getattr(error, "stderr", None) or str(error)
             QMessageBox.warning(self, "Restart PipeWire", f"Could not restart PipeWire:\n{details}")
+
+    def nativeEvent(self, event_type, message):
+        if self.close_request_atoms is not None:
+            client_message = XcbClientMessage.from_address(int(message))
+            is_client_message = client_message.response_type & 0x7F == X.ClientMessage
+            if is_client_message and (client_message.type, client_message.data[0]) == self.close_request_atoms:
+                for widget in QApplication.topLevelWidgets():
+                    if isinstance(widget, QDialog) and widget.isModal() and widget.isVisible():
+                        widget.reject()
+        return False, 0
 
     def closeEvent(self, event):
         self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
