@@ -69,6 +69,12 @@ QLineEdit {
 }
 QLineEdit:focus { border-color: #8b93ff; }
 
+QComboBox { combobox-popup: 0; }
+QComboBox QAbstractItemView {
+    background: #181b23; border: 1px solid #2c3140; outline: none;
+    selection-background-color: #343a63; selection-color: #ffffff;
+}
+
 /* Volume slider */
 QSlider { background: transparent; min-height: 22px; max-height: 22px; }
 QSlider::groove:horizontal { height: 6px; background: #2c3140; border-radius: 3px; }
