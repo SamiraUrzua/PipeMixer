@@ -1,10 +1,13 @@
+from fnmatch import fnmatchcase
+
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
 
 import filters
+from filter_tables import ADVANCED_FILTERS
 
-FILTER_SOURCES = ("PipeWire", "RNNoise", "DeepFilterNet", "SWH")
+FILTER_SOURCES = ("PipeWire", "RNNoise", "DeepFilterNet", "LSP", "SWH")
 
 
 class ManageFiltersDialog(QDialog):
@@ -13,7 +16,7 @@ class ManageFiltersDialog(QDialog):
         self.manager = manager
         self.busy = False
         self.setWindowTitle("Manage filters")
-        self.resize(560, 620)
+        self.resize(560, 690)
 
         packages_box = QGroupBox("Packages")
         packages_layout = QVBoxLayout(packages_box)
@@ -44,9 +47,13 @@ class ManageFiltersDialog(QDialog):
         search_row = QHBoxLayout()
         search_row.addWidget(self.search_field, 1)
         search_row.addWidget(self.source_box)
+        self.advanced_checkbox = QCheckBox()
+        self.advanced_checkbox.setChecked(self.manager.store.data.get("show_advanced_filters", False))
+        self.advanced_checkbox.toggled.connect(self.toggle_advanced)
         self.filter_list = QListWidget()
         self.filter_list.itemChanged.connect(self.save_choice)
         filters_layout.addLayout(search_row)
+        filters_layout.addWidget(self.advanced_checkbox)
         filters_layout.addWidget(self.filter_list)
 
         close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -61,7 +68,7 @@ class ManageFiltersDialog(QDialog):
     def refresh(self):
         for package_kind, (status_label, action_button) in self.package_widgets.items():
             installed_path = filters.plugin_path(package_kind)
-            installed_by_system = (package_kind != "swh" and installed_path is not None
+            installed_by_system = (package_kind not in filters.SYSTEM_PACKAGES and installed_path is not None
                                    and installed_path.parent != filters.LOCAL)
             status_label.setText("Not installed" if installed_path is None else
                                  "Installed by system" if installed_by_system else "Installed")
@@ -87,12 +94,26 @@ class ManageFiltersDialog(QDialog):
     def show_matches(self):
         search_text = self.search_field.text().casefold()
         source_suffix = f"({self.source_box.currentText()})" if self.source_box.currentIndex() > 0 else ""
+        show_advanced = self.advanced_checkbox.isChecked()
+        hidden_advanced_count = 0
         for row in range(self.filter_list.count()):
             list_item = self.filter_list.item(row)
             title = list_item.text()
-            plugin = filters.PLUGINS.get(list_item.data(Qt.ItemDataRole.UserRole), {})
+            kind = list_item.data(Qt.ItemDataRole.UserRole)
+            plugin = filters.PLUGINS.get(kind, {})
             searchable_names = f"{title}\n{plugin.get('original_name', '')}".casefold()
-            list_item.setHidden(search_text not in searchable_names or not title.endswith(source_suffix))
+            matches = search_text in searchable_names and title.endswith(source_suffix)
+            is_advanced = any(fnmatchcase(kind, pattern) for pattern in ADVANCED_FILTERS)
+            hidden_as_advanced = (matches and is_advanced and not show_advanced
+                                  and list_item.checkState() != Qt.CheckState.Checked)
+            hidden_advanced_count += hidden_as_advanced
+            list_item.setHidden(not matches or hidden_as_advanced)
+        hidden_note = f" ({hidden_advanced_count} hidden)" if hidden_advanced_count else ""
+        self.advanced_checkbox.setText(f"Show advanced filters{hidden_note}")
+
+    def toggle_advanced(self, show_advanced):
+        self.manager.store.set_setting("show_advanced_filters", show_advanced)
+        self.show_matches()
 
     def save_choice(self, list_item):
         enabled_kinds = set(self.manager.store.data["enabled_filters"])
@@ -108,10 +129,9 @@ class ManageFiltersDialog(QDialog):
         installing = filters.plugin_path(package_kind) is None
         previous_chains = {}
         if not installing:
-            uses_system_package = package_kind == "swh"
-            removed_kinds = {package_kind}
-            if uses_system_package:
-                removed_kinds = {kind for kind in filters.PLUGINS if kind.startswith("swh_")}
+            uses_system_package = package_kind in filters.SYSTEM_PACKAGES
+            removed_kinds = {kind for kind in filters.PLUGINS
+                             if kind == package_kind or kind.startswith(f"{package_kind}_")}
             affected_names = []
             for item_id, item in self.manager.store.items.items():
                 if any(entry["type"] in removed_kinds for entry in item.get("filters", [])):

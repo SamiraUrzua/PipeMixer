@@ -28,18 +28,31 @@ BUILTINS = {
     "clamp": {"label": "clamp"},
 }
 
+PACKAGE_MANAGERS = {
+    "apt-get": (("install", "-y"), ("remove", "-y")),
+    "dnf": (("install", "-y"), ("remove", "-y")),
+    "pacman": (("-S", "--noconfirm", "--needed"), ("-R", "--noconfirm")),
+}
+
+SYSTEM_PACKAGES = {
+    "lsp": {
+        "source": "LSP", "file_pattern": "lsp-plugins-ladspa*.so",
+        "package_names": {"apt-get": "lsp-plugins-ladspa", "dnf": "lsp-plugins-ladspa", "pacman": "lsp-plugins-ladspa"},
+    },
+    "swh": {
+        "source": "SWH", "file_pattern": "*_[0-9][0-9][0-9][0-9].so",
+        "package_names": {"apt-get": "swh-plugins", "dnf": "ladspa-swh-plugins", "pacman": "swh-plugins"},
+    },
+}
+
 SWH_TITLES = {
     "sc1": "Compressor: simple (SC1)",
-    "sc2": "Compressor: sidechain (SC2)",
-    "sc3": "Compressor: stereo sidechain (SC3)",
-    "sc4": "Compressor: stereo (SC4)",
     "sc4m": "Compressor: mono (SC4)",
     "dysonCompress": "Compressor: Dyson",
     "satanMaximiser": "Compressor: extreme (Satan Maximiser)",
     "fastLookaheadLimiter": "Limiter: lookahead",
     "hardLimiter": "Limiter: hard",
     "gate": "Noise gate: mono",
-    "stereo_gate": "Noise gate: stereo",
     "se4": "Expander: stereo (SE4)",
     "transient": "Transient shaper",
     "amp": "Volume: amplifier",
@@ -47,7 +60,6 @@ SWH_TITLES = {
     "singlePara": "EQ: parametric, 1 band",
     "triplePara": "EQ: parametric, 3 bands and shelves",
     "dj_eq_mono": "EQ: DJ mixer, mono",
-    "dj_eq": "EQ: DJ mixer, stereo",
     "lowpass_iir": "Low-pass: steep (Chebyshev)",
     "buttlow_iir": "Low-pass: smooth (Butterworth)",
     "highpass_iir": "High-pass: steep (Chebyshev)",
@@ -55,7 +67,6 @@ SWH_TITLES = {
     "bandpass_iir": "Band-pass: steep (Chebyshev)",
     "bandpass_a_iir": "Band-pass: analog style",
     "notch_iir": "Notch: steep (Chebyshev)",
-    "bwxover_iir": "Crossover: low and high split",
     "svf": "Synth filter: state variable",
     "hermesFilter": "Synth filter: Pro Tone style",
     "lsFilter": "Synth filter: sampler style",
@@ -63,7 +74,6 @@ SWH_TITLES = {
     "comb_n": "Comb filter: with decay, basic quality",
     "comb_l": "Comb filter: with decay, medium quality",
     "comb_c": "Comb filter: with decay, high quality",
-    "combSplitter": "Comb filter: splitter",
     "allpass_n": "All-pass delay: basic quality",
     "allpass_l": "All-pass delay: medium quality",
     "allpass_c": "All-pass delay: high quality",
@@ -78,10 +88,7 @@ SWH_TITLES = {
     "fadDelay": "Delay: variable length",
     "tapeDelay": "Delay: tape echo",
     "revdelay": "Delay: reversed",
-    "lcrDelay": "Delay: left, center and right",
     "delayorama": "Delay: many echoes",
-    "modDelay": "Delay: modulated by the signal",
-    "artificialLatency": "Latency: reported only, no effect",
     "flanger": "Flanger: standard",
     "djFlanger": "Flanger: DJ mixer",
     "giantFlange": "Flanger: very long",
@@ -93,15 +100,9 @@ SWH_TITLES = {
     "pitchScale": "Pitch shifter: standard",
     "pitchScaleHQ": "Pitch shifter: high quality",
     "amPitchshift": "Pitch shifter: low CPU",
-    "rateShifter": "Pitch shifter: playback speed",
-    "bodeShifter": "Frequency shifter",
-    "bodeShifterCV": "Frequency shifter: modulated by the signal",
     "divider": "Octave down",
     "harmonicGen": "Harmonics generator",
     "ringmod_1i1o1l": "Ring modulator: robot voice",
-    "ringmod_2i1o": "Ring modulator: two inputs",
-    "vocoder": "Vocoder",
-    "karaoke": "Vocal remover (karaoke)",
     "valve": "Distortion: tube saturation",
     "valveRect": "Distortion: tube power sag",
     "foverdrive": "Distortion: overdrive",
@@ -119,34 +120,37 @@ SWH_TITLES = {
     "gsm": "Lo-fi: mobile phone (GSM)",
     "vynil": "Lo-fi: vinyl record",
     "gong": "Gong: metal resonance",
-    "gongBeater": "Gong: beater",
-    "matrixStMS": "Stereo: convert to mid/side",
-    "matrixMSSt": "Stereo: convert from mid/side",
-    "matrixSpatialiser": "Stereo: width",
-    "split": "Stereo: copy mono to both sides",
-    "surroundEncoder": "Surround encoder",
-    "xfade": "Crossfade: 2 outputs",
-    "xfade4": "Crossfade: 4 outputs",
     "inv": "Utility: invert phase",
-    "hilbert": "Utility: 90 degree phase shift",
-    "zm1": "Utility: one sample delay",
-    "decay": "Utility: signal decay",
-    "const": "Utility: add DC offset",
-    "freqTracker": "Utility: frequency tracker",
-    "stepMuxer": "Utility: input switcher",
-    "waveTerrain": "Utility: wave terrain oscillator",
-    "debug": "Utility: debug",
 }
+
+UNSUPPORTED_FILTERS = (
+    "lsp_*_stereo", "lsp_*_lr", "lsp_*_ms", "lsp_sc_*", "lsp_*ringmod_sc_*", "lsp_ab_tester_*", "lsp_crossover_*",
+    "lsp_latency_meter", "lsp_mixer_*", "lsp_noise_generator_*", "lsp_oscillator_*", "lsp_oscilloscope_*",
+    "lsp_phase_detector", "lsp_spectrum_analyzer_*", "lsp_stereo_scissors",
+    "swh_sc2", "swh_sc3", "swh_sc4", "swh_stereo_gate", "swh_dj_eq", "swh_bwxover_iir", "swh_combSplitter",
+    "swh_modDelay", "swh_lcrDelay", "swh_artificialLatency", "swh_rateShifter", "swh_bodeShifter",
+    "swh_bodeShifterCV", "swh_ringmod_2i1o", "swh_vocoder", "swh_karaoke", "swh_gongBeater", "swh_matrix*",
+    "swh_split", "swh_surroundEncoder", "swh_xfade*", "swh_hilbert", "swh_zm1", "swh_decay", "swh_const",
+    "swh_freqTracker", "swh_stepMuxer", "swh_waveTerrain", "swh_fmOsc", "swh_debug",
+)
+
+ADVANCED_FILTERS = (
+    "dcblock", "zeroramp",
+    "lsp_beat_breather_*", "lsp_comp_delay_*", "lsp_surge_filter_*",
+    "swh_svf", "swh_hermesFilter", "swh_lsFilter", "swh_comb*", "swh_allpass_*", "swh_dcRemove",
+    "swh_harmonicGen", "swh_valveRect", "swh_sinusWavewrapper", "swh_pointerCastDistortion", "swh_sifter",
+    "swh_gong", "swh_inv",
+)
 
 PACKAGES = {
     "rnnoise": ("RNNoise", "Light noise suppression for voice. GPL-3.0, installed for your user only.",
                 ("rnnoise",)),
     "deepfilter": ("DeepFilterNet", "Stronger noise suppression that uses more CPU. 53 MB, MIT or Apache-2.0, "
                    "installed for your user only.", ("deepfilter",)),
+    "lsp": ("LSP plugins", "A large, actively maintained collection: dynamics, EQ, delay, loudness and more. "
+            "LGPL-3.0, installed for all users, asks for your password.", ()),
     "swh": ("SWH plugins", "A large collection of effects: dynamics, EQ, reverb, delay, distortion and more. "
-            "GPL, installed for all users, asks for your password.",
-            ("swh_gate", "swh_sc4m", "swh_fastLookaheadLimiter", "swh_mbeq", "swh_singlePara", "swh_gverb",
-             "swh_pitchScale")),
+            "GPL, installed for all users, asks for your password.", ()),
 }
 
 FILTERS = {

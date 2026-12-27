@@ -1,10 +1,11 @@
 import ctypes, functools, hashlib, io, itertools, json, math, os, platform, shutil, subprocess, urllib.request, zipfile
+from fnmatch import fnmatchcase
 from pathlib import Path
 
-from filter_tables import BUILTINS, FILTERS, PACKAGES, PLUGINS, SWH_TITLES
+from filter_tables import (BUILTINS, FILTERS, PACKAGE_MANAGERS, PACKAGES, PLUGINS, SWH_TITLES, SYSTEM_PACKAGES,
+                           UNSUPPORTED_FILTERS)
 from store import CONFIG_DIRECTORY, write_file
 
-SWH_FILE_PATTERN = "*_[0-9][0-9][0-9][0-9].so"
 LOCAL = Path.home() / ".local/share/pipemixer/plugins"
 CONFIGS = CONFIG_DIRECTORY / "filters"
 UNIT = Path.home() / ".config/systemd/user/pipemixer-filter@.service"
@@ -32,14 +33,15 @@ def plugin_folders():
     return folders + [*Path("/usr/lib").glob("*/ladspa"), LOCAL]
 
 
-def load_swh_plugins():
-    library_paths = {}
-    for folder in plugin_folders():
-        for path in folder.glob(SWH_FILE_PATTERN):
-            library_paths.setdefault(path.name, path)
+def load_system_plugins():
+    libraries = {}
+    for package_kind, package in SYSTEM_PACKAGES.items():
+        for folder in plugin_folders():
+            for path in folder.glob(package["file_pattern"]):
+                libraries.setdefault(path.name, (package_kind, path))
 
     discovered = []
-    for filename, path in library_paths.items():
+    for filename, (package_kind, path) in libraries.items():
         try:
             get_descriptor = ctypes.CDLL(str(path)).ladspa_descriptor
         except (OSError, AttributeError):
@@ -53,6 +55,9 @@ def load_swh_plugins():
                 break
             descriptor = descriptor_pointer.contents
             label = descriptor.label.decode(errors="replace")
+            kind = f"{package_kind}_{label.rsplit('/', 1)[-1]}"
+            if any(fnmatchcase(kind, pattern) for pattern in UNSUPPORTED_FILTERS):
+                continue
 
             audio_inputs, audio_outputs, controls = [], [], []
             for port_index in range(descriptor.port_count):
@@ -80,21 +85,29 @@ def load_swh_plugins():
                     default_hint = hints & 0x3C0
                     upper_weight = {0x80: 0.25, 0xC0: 0.5, 0x100: 0.75}.get(default_hint)
                     if upper_weight is not None:
-                        if hints & 0x10 and minimum > 0 and maximum > 0:
-                            default = math.exp(
-                                math.log(minimum) * (1 - upper_weight) + math.log(maximum) * upper_weight)
+                        lowest_logarithmic_value = minimum or 0.0001 if package_kind == "lsp" else minimum
+                        if hints & 0x10 and lowest_logarithmic_value > 0 and maximum > 0:
+                            default = math.exp(math.log(lowest_logarithmic_value) * (1 - upper_weight)
+                                               + math.log(maximum) * upper_weight)
                         else:
                             default = minimum * (1 - upper_weight) + maximum * upper_weight
                     else:
+                        unspecified_default = maximum / 2 if package_kind == "lsp" else 0
                         default = {0x40: minimum, 0x140: maximum, 0x200: 0, 0x240: 1,
-                                   0x280: 100, 0x2C0: 440}.get(default_hint, 0)
+                                   0x280: 100, 0x2C0: 440}.get(default_hint, unspecified_default)
                     default = min(max(default, minimum), maximum)
+                    control_label = port_name
+                    if port_name.endswith("(G)"):
+                        minimum, maximum, default = (
+                            20 * math.log10(max(gain, 0.000001)) for gain in (minimum, maximum, default))
+                        control_label = f"{port_name.removesuffix('(G)')}(dB)"
 
                     if hints & 0x20 or toggled:
                         minimum, maximum, default = round(minimum), round(maximum), round(default)
                     else:
                         minimum, maximum, default = (round(number, 4) for number in (minimum, maximum, default))
-                    controls.append((port_name, port_name, minimum, maximum, default))
+                    if minimum < maximum:
+                        controls.append((port_name, control_label, minimum, maximum, default))
 
             if not audio_inputs or not audio_outputs:
                 continue
@@ -105,15 +118,15 @@ def load_swh_plugins():
                 plugin["stereo_inputs"] = tuple(audio_inputs)
             if len(audio_outputs) > 1:
                 plugin["stereo_outputs"] = tuple(audio_outputs)
-            title = SWH_TITLES.get(label, original_name)
-            discovered.append((title, f"swh_{label}", plugin, controls))
+            title = f"{SWH_TITLES.get(label, original_name)} ({SYSTEM_PACKAGES[package_kind]['source']})"
+            discovered.append((title, kind, plugin, controls))
 
     for title, kind, plugin, controls in sorted(discovered, key=lambda item: item[0].lower()):
         PLUGINS[kind] = plugin
-        FILTERS[kind] = (f"{title} (SWH)", controls)
+        FILTERS[kind] = (title, controls)
 
 
-load_swh_plugins()
+load_system_plugins()
 
 
 def filtered_name(item_id):
@@ -142,7 +155,7 @@ def builtin_available(kind):
 
 
 def plugin_path(kind):
-    pattern = SWH_FILE_PATTERN if kind == "swh" else PLUGINS[kind]["file"]
+    pattern = SYSTEM_PACKAGES[kind]["file_pattern"] if kind in SYSTEM_PACKAGES else PLUGINS[kind]["file"]
     return next((path for folder in plugin_folders() for path in folder.glob(pattern)), None)
 
 
@@ -160,7 +173,8 @@ def display_format(kind, control_definition):
         scale = 1
 
     displayed_span = (high - low) * scale
-    if kind.startswith("swh_") and all(isinstance(bound, int) for bound in (low, high, default)):
+    from_system_package = kind.startswith(tuple(f"{package_kind}_" for package_kind in SYSTEM_PACKAGES))
+    if from_system_package and all(isinstance(bound, int) for bound in (low, high, default)):
         decimals = 0
     elif displayed_span <= 2:
         decimals = 3
@@ -174,19 +188,17 @@ def display_format(kind, control_definition):
 
 
 def download_plugin(kind):
-    if kind == "swh":
-        for command in (
-            ("apt-get", "install", "-y", "swh-plugins"),
-            ("dnf", "install", "-y", "ladspa-swh-plugins"),
-            ("pacman", "-S", "--noconfirm", "--needed", "swh-plugins"),
-        ):
-            if shutil.which(command[0]):
-                result = subprocess.run(["pkexec", *command], capture_output=True, text=True)
+    if kind in SYSTEM_PACKAGES:
+        for package_manager, (install_arguments, _) in PACKAGE_MANAGERS.items():
+            package_name = SYSTEM_PACKAGES[kind]["package_names"].get(package_manager)
+            if package_name and shutil.which(package_manager):
+                command = ["pkexec", package_manager, *install_arguments, package_name]
+                result = subprocess.run(command, capture_output=True, text=True)
                 if result.returncode or plugin_path(kind) is None:
                     raise RuntimeError(result.stderr.strip() or "The plugin was not installed.")
-                load_swh_plugins()
+                load_system_plugins()
                 return
-        raise RuntimeError("No supported package manager. Install the SWH LADSPA plugins manually.")
+        raise RuntimeError(f"No supported package for this system. Install {PACKAGES[kind][0]} (LADSPA) manually.")
     plugin = PLUGINS[kind]
     if platform.machine() != "x86_64":
         raise RuntimeError("No download for this CPU. Check your distro for a LADSPA package.")
@@ -200,26 +212,24 @@ def download_plugin(kind):
 
 
 def uninstall_plugin(kind):
-    if kind != "swh":
+    if kind not in SYSTEM_PACKAGES:
         (LOCAL / PLUGINS[kind]["file"]).unlink()
         return
-    for command in (
-        ("apt-get", "remove", "-y", "swh-plugins"),
-        ("dnf", "remove", "-y", "ladspa-swh-plugins"),
-        ("pacman", "-R", "--noconfirm", "swh-plugins"),
-    ):
-        if shutil.which(command[0]):
-            result = subprocess.run(["pkexec", *command], capture_output=True, text=True)
+    for package_manager, (_, remove_arguments) in PACKAGE_MANAGERS.items():
+        package_name = SYSTEM_PACKAGES[kind]["package_names"].get(package_manager)
+        if package_name and shutil.which(package_manager):
+            command = ["pkexec", package_manager, *remove_arguments, package_name]
+            result = subprocess.run(command, capture_output=True, text=True)
             if result.returncode or plugin_path(kind) is not None:
                 raise RuntimeError(result.stderr.strip() or "The plugins were not uninstalled.")
-            for discovered_kind in [name for name in FILTERS if name.startswith("swh_")]:
+            for discovered_kind in [name for name in FILTERS if name.startswith(f"{kind}_")]:
                 del FILTERS[discovered_kind], PLUGINS[discovered_kind]
             return
-    raise RuntimeError("No supported package manager. Uninstall the SWH LADSPA plugins manually.")
+    raise RuntimeError(f"No supported package for this system. Uninstall {PACKAGES[kind][0]} (LADSPA) manually.")
 
 
 def control_value(control, value):
-    return 10 ** (value / 20) if control == "Mult" else value
+    return 10 ** (value / 20) if control == "Mult" or control.endswith("(G)") else value
 
 
 def switch_controls(filter_id, filtered_level):

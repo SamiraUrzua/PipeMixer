@@ -102,8 +102,14 @@ QMenu { background: #181b23; border: 1px solid #2c3140; padding: 6px; }
 QMenu::item { padding: 7px 24px 7px 10px; border-radius: 6px; }
 QMenu::item:selected { background: #2b3040; }
 QMenu::item:disabled { color: #5d657a; }
-QMenu::indicator { width: 10px; height: 10px; margin-left: 6px; border: 1px solid #5d657a; border-radius: 3px; }
-QMenu::indicator:checked { background: #8b93ff; border-color: #8b93ff; }
+QMenu::indicator, QCheckBox::indicator, QListWidget::indicator {
+    width: 10px; height: 10px; border: 1px solid #5d657a; border-radius: 3px;
+}
+QMenu::indicator:checked, QCheckBox::indicator:checked, QListWidget::indicator:checked {
+    background: #8b93ff; border-color: #8b93ff;
+}
+QMenu::indicator { margin-left: 6px; }
+QCheckBox { spacing: 8px; }
 QMenu#settingsMenu { padding: 4px 0; }
 QMenu#settingsMenu::item { padding: 6px 24px 6px 12px; border-radius: 0; }
 
