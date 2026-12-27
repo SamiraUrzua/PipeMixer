@@ -64,6 +64,12 @@ class DeviceWidget(DraggableFrame):
         remove_button.setAccessibleName("Remove")
         remove_button.clicked.connect(self.remove)
         title_row.addWidget(self.default_button)
+        if not self.is_output:
+            self.offline_filters_button = QPushButton("Filters")
+            self.offline_filters_button.setObjectName("filtersButton")
+            self.offline_filters_button.setProperty("role", "card")
+            self.offline_filters_button.clicked.connect(self.open_filters)
+            title_row.addWidget(self.offline_filters_button)
         title_row.addWidget(remove_button)
         card_layout.addLayout(title_row)
 
@@ -116,9 +122,7 @@ class DeviceWidget(DraggableFrame):
         else:
             section_button = QPushButton("Filters")
             section_button.setObjectName("filtersButton")
-            section_button.clicked.connect(
-                lambda: FiltersWindow.open_for(self.pipewire_manager, self.item_id, self.window().manage_filters)
-            )
+            section_button.clicked.connect(self.open_filters)
         section_button.setProperty("role", "card")
         self.section_button = section_button
 
@@ -215,18 +219,21 @@ class DeviceWidget(DraggableFrame):
             is_lowering = self.pipewire_manager.priority_controller.is_lowering(self.item_id)
             self.priority_button.setText("Lowering" if is_lowering else "Priority")
             self.priority_button.setVisible(not collapsed)
-            highlighted_button, is_active = self.priority_button, self.store.has_priority(self.item_id)
+            highlighted_buttons, is_active = [self.priority_button], self.store.has_priority(self.item_id)
         else:
             rows = [
                 (entry["id"], filters.filter_definition(entry["type"])[0], None, entry["enabled"], False)
                 for entry in item.get("filters", [])
             ]
-            highlighted_button, is_active = self.section_button, self.store.has_active_filters(self.item_id)
+            self.offline_filters_button.setVisible(collapsed)
+            highlighted_buttons = [self.section_button, self.offline_filters_button]
+            is_active = self.store.has_active_filters(self.item_id)
 
-        if highlighted_button.property("active") != is_active:
-            highlighted_button.setProperty("active", is_active)
-            highlighted_button.style().unpolish(highlighted_button)
-            highlighted_button.style().polish(highlighted_button)
+        for highlighted_button in highlighted_buttons:
+            if highlighted_button.property("active") != is_active:
+                highlighted_button.setProperty("active", is_active)
+                highlighted_button.style().unpolish(highlighted_button)
+                highlighted_button.style().polish(highlighted_button)
 
         expanded = item.get(self.section_open_key, False) and bool(rows)
         self.section_toggle.setText(f"{self.section_title} ({len(rows)})")
@@ -327,6 +334,9 @@ class DeviceWidget(DraggableFrame):
 
     def send_volume(self):
         self.pipewire_manager.set_volume(self.item_id, self.volume_slider.value() / 100)
+
+    def open_filters(self):
+        FiltersWindow.open_for(self.pipewire_manager, self.item_id, self.window().manage_filters)
 
     def open_priority_popup(self):
         popup = PriorityPopup(self.pipewire_manager, self.item_id, self)
