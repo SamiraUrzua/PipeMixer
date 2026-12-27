@@ -165,7 +165,17 @@ class Store:
         self.save_later()
 
     def add_script(self):
-        self.scripts.append({"id": str(uuid.uuid4()), "name": "New script", "hotkey": "", "actions": []})
+        self.scripts.append({
+            "id": str(uuid.uuid4()),
+            "name": "New script",
+            "hotkey": "",
+            "hotkey_code": None,
+            "blocks_input": True,
+            "trigger": "press",
+            "release_waits": False,
+            "actions": [],
+            "release_actions": [],
+        })
         self.save_later()
 
     def remove_script(self, script_id):
@@ -173,12 +183,12 @@ class Store:
         self.save_later()
 
     def update_script(self, script_id, **changes):
-        new_hotkey = changes.get("hotkey")
+        new_hotkey_code = changes.get("hotkey_code")
         for script in self.scripts:
             if script["id"] == script_id:
                 script.update(changes)
-            elif new_hotkey and script["hotkey"] == new_hotkey:
-                script["hotkey"] = ""  # the newest assignment wins
+            elif new_hotkey_code and script["hotkey_code"] == new_hotkey_code:
+                script.update(hotkey="", hotkey_code=None)  # the newest assignment wins
         self.save_later()
 
     def save_later(self):

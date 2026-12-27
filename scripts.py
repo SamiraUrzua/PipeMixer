@@ -12,20 +12,44 @@ class ScriptRunner(QObject):
         self.manager = manager
         self.waiting_runs = {}
         self.saved_settings = {}
+        self.held_script_ids = set()
 
-    def run(self, script_id):
-        for script in self.manager.store.data["scripts"]:
-            if script["id"] == script_id:
-                self.run_actions(script_id, [dict(action) for action in script["actions"]])
-                break
+    def find_script(self, script_id):
+        return next((script for script in self.manager.store.scripts if script["id"] == script_id), None)
+
+    def press(self, script_id):
+        script = self.find_script(script_id)
+        if script is None or script["trigger"] == "release":
+            return
+
+        if script["trigger"] == "both":
+            self.held_script_ids.add(script_id)
+        self.run_actions(script_id, list(script["actions"]))
+
+    def release(self, script_id):
+        self.held_script_ids.discard(script_id)
+        script = self.find_script(script_id)
+        if script is None or script["trigger"] == "press":
+            return
+
+        waiting_run = self.waiting_runs.get(script_id)
+        if script["trigger"] == "both" and script["release_waits"] and waiting_run is not None:
+            waiting_run["actions"].extend(script["release_actions"])
+        else:
+            self.run_actions(script_id, list(script["release_actions"]))
 
     def run_by_name(self, name):
-        matching_ids = [script["id"] for script in self.manager.store.scripts if script["name"] == name]
-        if not matching_ids:
+        matching_scripts = [script for script in self.manager.store.scripts if script["name"] == name]
+        if not matching_scripts:
             raise ValueError(f"There is no script named \"{name}\"")
-        if len(matching_ids) > 1:
-            raise ValueError(f"There are {len(matching_ids)} scripts named \"{name}\", rename them so each is unique")
-        self.run(matching_ids[0])
+        if len(matching_scripts) > 1:
+            raise ValueError(
+                f"There are {len(matching_scripts)} scripts named \"{name}\", rename them so each is unique"
+            )
+        script = matching_scripts[0]
+        press_actions = script["actions"] if script["trigger"] != "release" else []
+        release_actions = script["release_actions"] if script["trigger"] != "press" else []
+        self.run_actions(script["id"], [*press_actions, *release_actions])
 
     def run_actions(self, script_id, actions):
         saved_settings = self.saved_settings.setdefault(script_id, {})
@@ -40,7 +64,7 @@ class ScriptRunner(QObject):
                 continue
 
             if resume_signal is not None:
-                current_run = self.waiting_runs[script_id] = object()  # pressing again restarts the script
+                current_run = self.waiting_runs[script_id] = {"actions": actions}  # pressing again restarts the script
 
                 def resume():
                     if self.waiting_runs.get(script_id) is current_run:
@@ -50,4 +74,5 @@ class ScriptRunner(QObject):
                 return
 
         self.waiting_runs.pop(script_id, None)
-        self.saved_settings.pop(script_id, None)
+        if script_id not in self.held_script_ids:
+            self.saved_settings.pop(script_id, None)

@@ -1,25 +1,41 @@
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QHBoxLayout, QKeySequenceEdit, QLineEdit, QListWidget,
-                               QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
+                               QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 import filters
+from hotkeys import MODIFIER_MASK, MODIFIER_MASKS, USES_PORTAL
 from script_actions import SCRIPT_ACTIONS, create_action
 
+MODIFIER_KEYS = (
+    Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_Meta,
+    Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
+)
+QT_MODIFIERS = {
+    "Shift": Qt.KeyboardModifier.ShiftModifier, "Ctrl": Qt.KeyboardModifier.ControlModifier,
+    "Alt": Qt.KeyboardModifier.AltModifier, "Meta": Qt.KeyboardModifier.MetaModifier,
+}
+FIRST_SIDE_BUTTON = 8
 
-class HotkeyEdit(QKeySequenceEdit):
+
+class HotkeyEdit(QLineEdit):
+    recorded = Signal(str, object)
     recording_changed = Signal(bool)
+    recording = False
+    has_recorded = False
 
     def __init__(self):
         super().__init__()
-        self.recording = False
+        self.setReadOnly(True)
+        self.setPlaceholderText("Click and press a hotkey")
 
     def focusInEvent(self, event):
         super().focusInEvent(event)
         self.recording = True
+        self.has_recorded = False
         self.recording_changed.emit(True)
 
     def focusOutEvent(self, event):
@@ -27,11 +43,44 @@ class HotkeyEdit(QKeySequenceEdit):
         self.recording = False
         self.recording_changed.emit(False)
 
-    def keyPressEvent(self, event):
-        if event.modifiers() & Qt.KeyboardModifier.KeypadModifier:
-            self.setKeySequence(QKeySequence(event.keyCombination()))
-            return
-        super().keyPressEvent(event)
+    def event(self, event):
+        event_type = event.type()
+        if event_type == QEvent.Type.ShortcutOverride:
+            event.accept()
+            return True
+
+        if event_type == QEvent.Type.KeyPress:
+            if event.key() not in MODIFIER_KEYS and not event.isAutoRepeat():
+                keycode = event.nativeScanCode()
+                hotkey = QKeySequence(event.keyCombination()).toString()
+                self.has_recorded = True
+                self.recorded.emit(
+                    hotkey if hotkey.isprintable() and hotkey else f"Key {keycode}",
+                    [keycode, event.nativeModifiers() & MODIFIER_MASK],
+                )
+            return True
+
+        if event_type == QEvent.Type.KeyRelease:
+            if self.has_recorded and not event.isAutoRepeat():
+                self.clearFocus()
+            return True
+
+        is_mouse_press = event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick)
+        if self.recording and not USES_PORTAL and (is_mouse_press or event_type == QEvent.Type.MouseButtonRelease):
+            button = event.button().value.bit_length() + 4
+            if button >= FIRST_SIDE_BUTTON:
+                if is_mouse_press:
+                    held_modifiers = [name for name, modifier in QT_MODIFIERS.items() if event.modifiers() & modifier]
+                    modifier_mask = sum(MODIFIER_MASKS[name] for name in held_modifiers)
+                    self.has_recorded = True
+                    self.recorded.emit(
+                        "+".join([*held_modifiers, f"Mouse {button}"]), [button, modifier_mask, "button"]
+                    )
+                elif self.has_recorded:
+                    self.clearFocus()
+                return True
+
+        return super().event(event)
 
 
 class ActionDialog(QDialog):
@@ -209,6 +258,94 @@ class ActionDialog(QDialog):
         return action
 
 
+class StepEditor(QWidget):
+    def __init__(self, store, title, actions_key, run_steps):
+        super().__init__()
+        self.store = store
+        self.actions_key = actions_key
+        self.run_steps = run_steps
+        self.script = None
+
+        layout, step_buttons = QVBoxLayout(self), QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.step_list = QListWidget()
+        self.step_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.step_list.model().rowsMoved.connect(self.reorder_steps, Qt.ConnectionType.QueuedConnection)
+        self.step_list.itemDoubleClicked.connect(self.edit_step)
+        layout.addWidget(QLabel(title))
+        layout.addWidget(self.step_list)
+        layout.addLayout(step_buttons)
+
+        for text, handler in (
+            ("+ Add step", self.add_step),
+            ("Edit", self.edit_step),
+            ("Remove", self.remove_step),
+            ("Run", self.run_script),
+        ):
+            button = QPushButton(text)
+            button.clicked.connect(handler)
+            step_buttons.addWidget(button)
+
+    def show_script(self, script):
+        self.script = script
+        self.setEnabled(script is not None)
+        self.fill_steps()
+
+    def fill_steps(self, selected_row=0):
+        self.step_list.clear()
+        for row, action in enumerate(self.script[self.actions_key] if self.script else []):
+            list_item = QListWidgetItem(create_action(self.store, action).describe())
+            list_item.setData(Qt.ItemDataRole.UserRole, row)
+            self.step_list.addItem(list_item)
+        self.step_list.setCurrentRow(min(selected_row, self.step_list.count() - 1))
+
+    def update_step_descriptions(self):
+        for row in range(self.step_list.count() if self.script else 0):
+            list_item = self.step_list.item(row)
+            description = create_action(
+                self.store, self.script[self.actions_key][list_item.data(Qt.ItemDataRole.UserRole)]
+            ).describe()
+            if list_item.text() != description:
+                list_item.setText(description)
+
+    def save_steps(self, actions, selected_row):
+        self.store.update_script(self.script["id"], **{self.actions_key: actions})
+        self.fill_steps(selected_row)
+
+    def add_step(self):
+        if not self.script:
+            return
+        dialog = ActionDialog(self.store, None, self)
+        if dialog.exec():
+            self.save_steps([*self.script[self.actions_key], dialog.action()], self.step_list.count())
+
+    def edit_step(self):
+        row = self.step_list.currentRow()
+        if row >= 0:
+            dialog = ActionDialog(self.store, self.script[self.actions_key][row], self)
+            if dialog.exec():
+                actions = list(self.script[self.actions_key])
+                actions[row] = dialog.action()
+                self.save_steps(actions, row)
+
+    def remove_step(self):
+        row = self.step_list.currentRow()
+        if row >= 0:
+            actions = self.script[self.actions_key]
+            self.save_steps(actions[:row] + actions[row + 1:], row)
+
+    def reorder_steps(self):
+        previous_rows = [
+            self.step_list.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.step_list.count())
+        ]
+        actions = self.script[self.actions_key]
+        self.save_steps([actions[previous_row] for previous_row in previous_rows], self.step_list.currentRow())
+
+    def run_script(self):
+        if self.script:
+            self.run_steps(self.script["id"])
+
+
 class ScriptsWindow(QWidget):
     def __init__(self, store, runner, bind_hotkeys):
         super().__init__()
@@ -216,51 +353,69 @@ class ScriptsWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
         self.bind_hotkeys = bind_hotkeys
-        self.store, self.runner = store, runner
+        self.store = store
         self.setWindowTitle("Scripts and hotkeys")
-        self.resize(820, 480)
+        self.resize(820, 620)
 
         layout = QHBoxLayout(self)
-        left_column, right_column, step_buttons = QVBoxLayout(), QVBoxLayout(), QHBoxLayout()
+        left_column, right_column = QVBoxLayout(), QVBoxLayout()
         layout.addLayout(left_column, 1)
         layout.addLayout(right_column, 2)
 
         self.script_list = QListWidget()
         left_column.addWidget(self.script_list)
+        for text, handler in (("New script", self.add_script), ("Delete script", self.delete_script)):
+            button = QPushButton(text)
+            button.clicked.connect(handler)
+            left_column.addWidget(button)
 
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Name")
         self.name_edit.textEdited.connect(self.rename_script)
         self.hotkey_edit = HotkeyEdit()
-        self.hotkey_edit.setClearButtonEnabled(True)
-        self.hotkey_edit.keySequenceChanged.connect(self.set_hotkey)
+        self.hotkey_edit.recorded.connect(self.set_hotkey)
         self.hotkey_edit.recording_changed.connect(bind_hotkeys)
-        self.step_list = QListWidget()
-        self.step_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.step_list.model().rowsMoved.connect(self.reorder_steps, Qt.ConnectionType.QueuedConnection)
-        self.step_list.itemDoubleClicked.connect(self.edit_step)
-        for widget in (self.name_edit, self.hotkey_edit, self.step_list):
-            right_column.addWidget(widget)
-        right_column.addLayout(step_buttons)
-
-        for text, handler, button_layout in (
-            ("New script", self.add_script, left_column),
-            ("Delete script", self.delete_script, left_column),
-            ("+ Add step", self.add_step, step_buttons),
-            ("Edit", self.edit_step, step_buttons),
-            ("Remove", self.remove_step, step_buttons),
-            ("Run", self.run_script, step_buttons),
+        self.clear_hotkey_button = QPushButton("\u2715")
+        self.clear_hotkey_button.setProperty("role", "icon")
+        self.clear_hotkey_button.setAccessibleName("Clear hotkey")
+        self.clear_hotkey_button.setToolTip("Clear hotkey")
+        self.clear_hotkey_button.clicked.connect(lambda: self.set_hotkey("", None))
+        self.block_checkbox = QCheckBox("Block in other apps")
+        self.block_checkbox.setToolTip("When off, other apps also receive the key or mouse button")
+        self.block_checkbox.setVisible(not USES_PORTAL)
+        self.block_checkbox.clicked.connect(self.change_blocking)
+        hotkey_row = QHBoxLayout()
+        hotkey_row.addWidget(self.hotkey_edit, 1)
+        hotkey_row.addWidget(self.clear_hotkey_button)
+        hotkey_row.addWidget(self.block_checkbox)
+        self.trigger_box = QComboBox()
+        for label, trigger in (
+            ("Run when the hotkey is pressed", "press"),
+            ("Run when the hotkey is released", "release"),
+            ("Run on both press and release", "both"),
         ):
-            button = QPushButton(text)
-            button.clicked.connect(handler)
-            button_layout.addWidget(button)
+            self.trigger_box.addItem(label, trigger)
+        self.trigger_box.activated.connect(self.change_trigger)
+        self.release_box = QComboBox()
+        self.release_box.addItem("Releasing cancels the remaining press steps", False)
+        self.release_box.addItem("Releasing waits for the press steps to finish", True)
+        self.release_box.activated.connect(self.change_release_mode)
+        self.press_steps = StepEditor(store, "When pressed", "actions", runner.press)
+        self.release_steps = StepEditor(store, "When released", "release_actions", runner.release)
+        right_column.addWidget(self.name_edit)
+        right_column.addLayout(hotkey_row)
+        right_column.addWidget(self.trigger_box)
+        right_column.addWidget(self.release_box)
+        right_column.addWidget(self.press_steps, 1)
+        right_column.addWidget(self.release_steps, 1)
 
         self.script_list.currentRowChanged.connect(self.show_script)
         for script in self.store.scripts:
             self.script_list.addItem(script["name"])
         self.script_list.setCurrentRow(0)
         self.show_script()
-        runner.manager.changed.connect(self.update_step_descriptions)
+        for step_editor in (self.press_steps, self.release_steps):
+            runner.manager.changed.connect(step_editor.update_step_descriptions)
 
     def closeEvent(self, event):
         super().closeEvent(event)
@@ -279,91 +434,76 @@ class ScriptsWindow(QWidget):
         self.script_list.setCurrentRow(len(self.store.scripts) - 1)
 
     def delete_script(self):
-        if self.current_script():
-            self.store.remove_script(self.current_script()["id"])
-            self.script_list.takeItem(self.script_list.currentRow())
-            self.show_script()
-            self.bind_hotkeys(False)
+        script = self.current_script()
+        if not script:
+            return
 
-    def run_script(self):
-        if self.current_script():
-            self.runner.run(self.current_script()["id"])
+        answer = QMessageBox.question(
+            self, "Delete script", f"Delete the script \u201c{script['name']}\u201d?\n\nThis cannot be undone."
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self.store.remove_script(script["id"])
+        self.script_list.takeItem(self.script_list.currentRow())
+        self.show_script()
+        self.bind_hotkeys(False)
 
     def show_script(self):
         script = self.current_script()
-        for widget in (self.name_edit, self.hotkey_edit, self.step_list):
+        for widget in (
+            self.name_edit, self.hotkey_edit, self.clear_hotkey_button, self.block_checkbox, self.trigger_box,
+            self.release_box
+        ):
             widget.setEnabled(script is not None)
         self.name_edit.setText(script["name"] if script else "")
-        self.hotkey_edit.blockSignals(True)
-        self.hotkey_edit.setKeySequence(QKeySequence(script["hotkey"] if script else ""))
-        self.hotkey_edit.blockSignals(False)
-        self.fill_steps()
+        self.hotkey_edit.setText(script["hotkey"] if script else "")
+        self.block_checkbox.setChecked(script["blocks_input"] if script else True)
 
-    def fill_steps(self, selected_row=0):
-        script = self.current_script()
-        self.step_list.clear()
-        for row, action in enumerate(script["actions"] if script else []):
-            list_item = QListWidgetItem(create_action(self.store, action).describe())
-            list_item.setData(Qt.ItemDataRole.UserRole, row)
-            self.step_list.addItem(list_item)
-        self.step_list.setCurrentRow(min(selected_row, self.step_list.count() - 1))
-
-    def update_step_descriptions(self):
-        script = self.current_script()
-        for row in range(self.step_list.count() if script else 0):
-            list_item = self.step_list.item(row)
-            description = create_action(
-                self.store, script["actions"][list_item.data(Qt.ItemDataRole.UserRole)]
-            ).describe()
-            if list_item.text() != description:
-                list_item.setText(description)
+        trigger = script["trigger"] if script else "press"
+        self.trigger_box.setCurrentIndex(self.trigger_box.findData(trigger))
+        self.release_box.setCurrentIndex(1 if script and script["release_waits"] else 0)
+        self.release_box.setVisible(trigger == "both")
+        self.press_steps.setVisible(trigger != "release")
+        self.release_steps.setVisible(trigger != "press")
+        self.press_steps.show_script(script)
+        self.release_steps.show_script(script)
 
     def rename_script(self, name):
         if self.current_script():
             self.store.update_script(self.current_script()["id"], name=name)
             self.script_list.currentItem().setText(name)
 
-    def set_hotkey(self, sequence):
-        current_script = self.current_script()
-        if not current_script:
-            return
-        hotkey = QKeySequence(sequence[0]).toString() if sequence.count() else ""  # one combination only
-        self.store.update_script(current_script["id"], hotkey=hotkey)
-        if not self.hotkey_edit.recording:
-            self.bind_hotkeys(False)
-
-    def add_step(self):
+    def set_hotkey(self, hotkey, key_code):
         script = self.current_script()
         if not script:
             return
-        dialog = ActionDialog(self.store, None, self)
-        if dialog.exec():
-            self.store.update_script(script["id"], actions=[*script["actions"], dialog.action()])
-            self.fill_steps(self.step_list.count())
+        self.store.update_script(script["id"], hotkey=hotkey, hotkey_code=key_code)
+        self.hotkey_edit.setText(hotkey)
+        if not self.hotkey_edit.recording:
+            self.bind_hotkeys(False)
 
-    def edit_step(self):
-        row = self.step_list.currentRow()
-        if row >= 0:
-            script = self.current_script()
-            dialog = ActionDialog(self.store, script["actions"][row], self)
-            if dialog.exec():
-                actions = list(script["actions"])
-                actions[row] = dialog.action()
-                self.store.update_script(script["id"], actions=actions)
-                self.fill_steps(row)
+    def change_blocking(self, blocks_input):
+        if self.current_script():
+            self.store.update_script(self.current_script()["id"], blocks_input=blocks_input)
+            self.bind_hotkeys(False)
 
-    def remove_step(self):
-        row = self.step_list.currentRow()
-        if row >= 0:
-            script = self.current_script()
-            self.store.update_script(script["id"], actions=script["actions"][:row] + script["actions"][row + 1:])
-            self.fill_steps(row)
-
-    def reorder_steps(self):
+    def change_trigger(self):
         script = self.current_script()
-        previous_rows = [
-            self.step_list.item(row).data(Qt.ItemDataRole.UserRole) for row in range(self.step_list.count())
-        ]
-        reordered_actions = [script["actions"][previous_row] for previous_row in previous_rows]
-        self.store.update_script(script["id"], actions=reordered_actions)
-        self.fill_steps(self.step_list.currentRow())
+        trigger = self.trigger_box.currentData()
+        if not script or trigger == script["trigger"]:
+            return
+
+        changes = {"trigger": trigger}
+        if "both" not in (trigger, script["trigger"]):
+            shown_key, hidden_key = (
+                ("actions", "release_actions") if trigger == "press" else ("release_actions", "actions")
+            )
+            if not script[shown_key]:
+                changes.update({shown_key: script[hidden_key], hidden_key: []})
+        self.store.update_script(script["id"], **changes)
+        self.show_script()
+
+    def change_release_mode(self):
+        if self.current_script():
+            self.store.update_script(self.current_script()["id"], release_waits=self.release_box.currentData())

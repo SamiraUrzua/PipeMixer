@@ -131,9 +131,11 @@ class MainWindow(QMainWindow):
 
         self.script_runner = ScriptRunner(pipewire_manager)
         self.hotkeys = hotkeys.create()
-        self.hotkeys.activated.connect(self.script_runner.run)
+        self.hotkeys.activated.connect(self.script_runner.press)
+        self.hotkeys.released.connect(self.script_runner.release)
         self.script_runner.failed.connect(self.report)
         self.hotkeys.failed.connect(self.report)
+        QApplication.instance().aboutToQuit.connect(self.hotkeys.close)
         self.bind_hotkeys()
         self.filters_manager_window = FiltersManagerWindow(pipewire_manager)
         self.scripts_window = ScriptsWindow(pipewire_manager.store, self.script_runner, self.bind_hotkeys)
@@ -183,8 +185,9 @@ class MainWindow(QMainWindow):
             self.hotkeys.bind([])  # released so that the editor can record them
             return
 
-        self.hotkeys.bind([(script["id"], script["name"], script["hotkey"])
-                           for script in self.pipewire_manager.store.data["scripts"] if script["hotkey"]])
+        self.hotkeys.bind([(script["id"], script["name"], script["hotkey"], script["hotkey_code"],
+                            script["blocks_input"])
+                           for script in self.pipewire_manager.store.data["scripts"] if script["hotkey_code"]])
 
     def edit_scripts(self):
         self.show_window(self.scripts_window)

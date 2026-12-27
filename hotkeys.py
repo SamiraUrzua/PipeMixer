@@ -1,19 +1,23 @@
 """Global hotkeys: an X11 key grab, or the GlobalShortcuts portal on Wayland."""
 import os
+import struct
 import threading
 
 from PySide6.QtCore import QObject, QSocketNotifier, Signal
-from Xlib import XK, X
+from Xlib import X
 from Xlib.display import Display
 from Xlib.error import BadAccess, CatchError, DisplayError
+from Xlib.ext import ge, xinput
 
+USES_PORTAL = os.environ.get("XDG_SESSION_TYPE") == "wayland"
 KEY_NAMES = {"Space": "space", "PgUp": "Prior", "PgDown": "Next", "Ins": "Insert", "Del": "Delete", "Esc": "Escape",
              "Backspace": "BackSpace", "Enter": "KP_Enter", "Print": "Print", "+": "plus", "-": "minus", "=": "equal",
              ",": "comma", ".": "period", "/": "slash", ";": "semicolon", "'": "apostrophe", "`": "grave",
              "[": "bracketleft", "]": "bracketright", "\\": "backslash"}
 NUMPAD_KEY_NAMES = {"+": "Add", "-": "Subtract", "*": "Multiply", "/": "Divide", ".": "Decimal", ",": "Separator",
                     "Enter": "Enter"}
-X_MODIFIERS = {"Shift": X.ShiftMask, "Ctrl": X.ControlMask, "Alt": X.Mod1Mask, "Meta": X.Mod4Mask}
+MODIFIER_MASKS = {"Shift": X.ShiftMask, "Ctrl": X.ControlMask, "Alt": X.Mod1Mask, "Meta": X.Mod4Mask}
+MODIFIER_MASK = sum(MODIFIER_MASKS.values())
 PORTAL_MODIFIERS = {"Shift": "SHIFT", "Ctrl": "CTRL", "Alt": "ALT", "Meta": "LOGO"}
 
 
@@ -29,16 +33,19 @@ def parse(sequence):
 
 class X11Hotkeys(QObject):
     activated = Signal(str)
+    released = Signal(str)
     failed = Signal(str)
 
     def __init__(self):
         super().__init__()
         self.display = self.notifier = None
         self.script_ids = {}
-        self.held_keycodes = set()
+        self.watched_inputs = set()
+        self.held_script_ids = {}
+        self.blocked_buttons = set()
 
     def bind(self, shortcuts):
-        """shortcuts: [(script_id, name, sequence)]"""
+        """shortcuts: [(script_id, name, sequence, input_code, blocks_input)]"""
         self.close()
         if not shortcuts:
             return
@@ -49,46 +56,77 @@ class X11Hotkeys(QObject):
             return
 
         self.script_ids = {}
-        self.held_keycodes = set()
-        root_window = self.display.screen().root
-        for script_id, name, sequence in shortcuts:
-            modifiers, key = parse(sequence)
-            keysym = ord(key) if len(key) == 1 else XK.string_to_keysym(key)
-            keycode, column = next(iter(self.display.keysym_to_keycodes(keysym)), (0, 0)) if keysym else (0, 0)
-            modifier_mask = sum(X_MODIFIERS.get(modifier, 0) for modifier in modifiers)
-            if column % 2 and not key.startswith("KP_"):
-                modifier_mask |= X.ShiftMask
+        self.watched_inputs = set()
+        self.held_script_ids = {}
+        self.root_window = self.display.screen().root
+        xinput.XIQueryVersion(
+            display=self.display.display,
+            opcode=self.display.display.get_extension_major(xinput.extname),
+            major_version=2,
+            minor_version=1,
+        )
+        raw_events_mask = (
+            xinput.RawKeyPressMask | xinput.RawKeyReleaseMask | xinput.RawButtonPressMask | xinput.RawButtonReleaseMask
+        )
+        self.root_window.xinput_select_events([(xinput.AllMasterDevices, raw_events_mask)])
 
-            grab_error = CatchError(BadAccess)
-            if keycode:
+        for script_id, name, sequence, input_code, blocks_input in shortcuts:
+            code, modifier_mask, *input_kind = input_code
+            is_button = bool(input_kind)
+            self.script_ids[is_button, code, modifier_mask] = script_id
+            self.watched_inputs.add((is_button, code))
+            if blocks_input and is_button:
+                self.blocked_buttons.add(code)
+            elif blocks_input:
+                grab_error = CatchError(BadAccess)
                 for locks in (0, 2, 16, 18):  # with Caps Lock and Num Lock on or off
-                    root_window.grab_key(
-                        keycode, modifier_mask | locks, False, X.GrabModeAsync, X.GrabModeAsync, onerror=grab_error
+                    self.root_window.grab_key(
+                        code, modifier_mask | locks, False, X.GrabModeAsync, X.GrabModeAsync, onerror=grab_error
                     )
                 self.display.sync()
-            if not keycode or grab_error.get_error():
-                self.failed.emit(f"Could not assign {sequence} to {name}. It may be in use.")
-            else:
-                self.script_ids[keycode, modifier_mask] = script_id
+                if grab_error.get_error():
+                    self.failed.emit(f"Could not block {sequence} for {name}, another app is also using it.")
 
+        if self.blocked_buttons and self.map_blocked_buttons(blocked=True) != X.MappingSuccess:
+            self.failed.emit("Could not block the mouse button in other apps.")
+        self.display.sync()
         self.notifier = QSocketNotifier(self.display.fileno(), QSocketNotifier.Type.Read, self)
         self.notifier.activated.connect(self.read_events)
         self.read_events()
 
+    def map_blocked_buttons(self, blocked):
+        button_mapping = list(self.display.get_pointer_mapping())
+        for button in self.blocked_buttons:
+            if button <= len(button_mapping):
+                button_mapping[button - 1] = 0 if blocked else button
+        return self.display.set_pointer_mapping(button_mapping)
+
     def read_events(self):
         while self.display and self.display.pending_events():
             event = self.display.next_event()
-            if event.type not in (X.KeyPress, X.KeyRelease):
+            if event.type == X.KeyPress:
+                self.display.ungrab_keyboard(X.CurrentTime)
+                self.display.flush()
+                continue
+            if event.type != ge.GenericEventCode:
                 continue
 
-            keycode = event.detail
-            if event.type == X.KeyRelease:
-                still_pressed = self.display.query_keymap()[keycode // 8] >> keycode % 8 & 1
-                if not still_pressed:
-                    self.held_keycodes.discard(keycode)
-            elif keycode not in self.held_keycodes:
-                self.held_keycodes.add(keycode)
-                script_id = self.script_ids.get((keycode, event.state & sum(X_MODIFIERS.values())))
+            is_press = event.evtype in (xinput.RawKeyPress, xinput.RawButtonPress)
+            is_release = event.evtype in (xinput.RawKeyRelease, xinput.RawButtonRelease)
+            if not is_press and not is_release:
+                continue
+
+            is_button = event.evtype in (xinput.RawButtonPress, xinput.RawButtonRelease)
+            _, _, code = struct.unpack_from("=HII", event.data)
+            pressed_input = (is_button, code)
+            if is_release:
+                script_id = self.held_script_ids.pop(pressed_input, None)
+                if script_id:
+                    self.released.emit(script_id)
+            elif pressed_input in self.watched_inputs and pressed_input not in self.held_script_ids:
+                modifier_mask = self.root_window.query_pointer().mask & MODIFIER_MASK
+                script_id = self.script_ids.get((is_button, code, modifier_mask))
+                self.held_script_ids[pressed_input] = script_id
                 if script_id:
                     self.activated.emit(script_id)
 
@@ -97,12 +135,16 @@ class X11Hotkeys(QObject):
             self.notifier.setEnabled(False)
             self.notifier.deleteLater()
         if self.display:
+            if self.blocked_buttons:
+                self.map_blocked_buttons(blocked=False)
+                self.blocked_buttons.clear()
             self.display.close()  # also releases the grabs
         self.display = self.notifier = None
 
 
 class PortalHotkeys(QObject):
     activated = Signal(str)
+    released = Signal(str)
     failed = Signal(str)
     connection = None
 
@@ -141,7 +183,7 @@ class PortalHotkeys(QObject):
                         if session is None:
                             session = body[1]["session_handle"][1]
                             entries = []
-                            for script_id, name, sequence in shortcuts:
+                            for script_id, name, sequence, *_ in shortcuts:
                                 modifiers, key = parse(sequence)
                                 trigger = "+".join([*(PORTAL_MODIFIERS[modifier] for modifier in modifiers), key])
                                 entries.append(
@@ -152,6 +194,8 @@ class PortalHotkeys(QObject):
                                 (session, entries, "", {"handle_token": ("s", "pipemixer_bind")})))
                     elif member == "Activated" and body[0] == session:
                         self.activated.emit(body[1])
+                    elif member == "Deactivated" and body[0] == session:
+                        self.released.emit(body[1])
             except Exception as error:
                 if self.connection is connection:  # not closed on purpose
                     self.failed.emit(f"Hotkeys unavailable: {error}")
@@ -169,4 +213,4 @@ class PortalHotkeys(QObject):
 
 
 def create():
-    return PortalHotkeys() if os.environ.get("XDG_SESSION_TYPE") == "wayland" else X11Hotkeys()
+    return PortalHotkeys() if USES_PORTAL else X11Hotkeys()
