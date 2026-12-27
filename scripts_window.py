@@ -123,6 +123,7 @@ class ScriptsWindow(QWidget):
         self.bind_hotkeys = bind_hotkeys
         self.store = manager.store
         self.runner = runner
+        self.held_script_id = None
         self.setWindowTitle("Scripts and hotkeys")
         self.resize(940, 760)
 
@@ -195,7 +196,9 @@ class ScriptsWindow(QWidget):
         self.message_label.hide()
         self.run_button, self.stop_button = QPushButton("Run"), QPushButton("Stop")
         self.run_button.setProperty("role", "primary")
-        self.run_button.clicked.connect(self.run_script)
+        self.run_button.setToolTip("Acts like the hotkey: hold it to keep the script held")
+        self.run_button.pressed.connect(self.run_script)
+        self.run_button.released.connect(self.release_script)
         self.stop_button.clicked.connect(self.stop_script)
         run_row = QHBoxLayout()
         run_row.addWidget(self.run_button)
@@ -218,6 +221,7 @@ class ScriptsWindow(QWidget):
 
     def closeEvent(self, event):
         super().closeEvent(event)
+        self.release_script()
         self.script_editor.save()
         was_recording = self.hotkey_edit.recording
         self.script_list.setFocus()
@@ -343,7 +347,13 @@ class ScriptsWindow(QWidget):
         script = self.current_script()
         if script:
             self.show_message("")
-            self.runner.run(script["id"])
+            self.held_script_id = script["id"]
+            self.runner.press(script["id"])
+
+    def release_script(self):
+        script_id, self.held_script_id = self.held_script_id, None
+        if script_id is not None:
+            self.runner.release(script_id)
 
     def stop_script(self):
         script = self.current_script()
