@@ -10,10 +10,10 @@ import hotkeys
 from card_controls import ReorderContainer
 from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
-from filters_dialog import FiltersDialog
-from manage_filters_dialog import ManageFiltersDialog
+from filters_window import FiltersWindow
+from filters_manager_window import FiltersManagerWindow
 from scripts import ScriptRunner
-from scripts_dialog import ScriptsDialog
+from scripts_window import ScriptsWindow
 from x11_window_watcher import X11WindowWatcher
 
 STATUS_MESSAGE_MILLISECONDS = 10000
@@ -136,6 +136,8 @@ class MainWindow(QMainWindow):
         self.script_runner.failed.connect(self.report)
         self.hotkeys.failed.connect(self.report)
         self.bind_hotkeys()
+        self.filters_manager_window = FiltersManagerWindow(pipewire_manager)
+        self.scripts_window = ScriptsWindow(pipewire_manager.store, self.script_runner, self.bind_hotkeys)
 
     def refresh(self):
         if ReorderContainer.drag_in_progress:
@@ -177,19 +179,19 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message, STATUS_MESSAGE_MILLISECONDS)
         self.tray_icon.showMessage("PipeMixer", message)
 
-    def bind_hotkeys(self):
+    def bind_hotkeys(self, recording=False):
+        if recording:
+            self.hotkeys.bind([])  # released so that the editor can record them
+            return
+
         self.hotkeys.bind([(script["id"], script["name"], script["hotkey"])
                            for script in self.pipewire_manager.store.data["scripts"] if script["hotkey"]])
 
     def edit_scripts(self):
-        self.hotkeys.bind([])  # released so that the editor can record them
-        ScriptsDialog(self.pipewire_manager.store, self.script_runner, self).exec()
-        self.bind_hotkeys()
+        self.show_window(self.scripts_window)
 
     def manage_filters(self):
-        ManageFiltersDialog(self.pipewire_manager, self).exec()
-        if FiltersDialog.current is not None:
-            FiltersDialog.current.fill_add_menu()
+        self.show_window(self.filters_manager_window)
 
     def move_device(self, item_id, position):
         self.pipewire_manager.store.move_item(item_id, position)
@@ -199,11 +201,14 @@ class MainWindow(QMainWindow):
         self.pipewire_manager.store.set_setting(setting_name, value)
         self.pipewire_manager.refresh_ui()
 
+    def show_window(self, window):
+        window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
+        window.show()
+        window.raise_()
+        window.activateWindow()
+
     def bring_to_front(self):
-        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self.show_window(self)
 
     def quit_application(self):
         self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
@@ -293,9 +298,18 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
+        for window in (FiltersWindow.current, self.filters_manager_window, self.scripts_window):
+            if window is not None and window.isVisible():
+                window.close()
+
         if self.pipewire_manager.store.data["close_to_tray"] and QSystemTrayIcon.isSystemTrayAvailable():
             event.ignore()
             self.hide()
+            return
+
+        if self.filters_manager_window.busy:
+            event.ignore()
+            self.report("Wait until the plugins finish installing or uninstalling, then close PipeMixer")
             return
 
         super().closeEvent(event)

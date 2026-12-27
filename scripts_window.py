@@ -1,8 +1,8 @@
 import uuid
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QHBoxLayout, QKeySequenceEdit, QLineEdit, QListWidget,
                                QListWidgetItem, QPushButton, QVBoxLayout, QWidget)
@@ -63,6 +63,22 @@ def describe(store, action):
 
 
 class HotkeyEdit(QKeySequenceEdit):
+    recording_changed = Signal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self.recording = False
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.recording = True
+        self.recording_changed.emit(True)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.recording = False
+        self.recording_changed.emit(False)
+
     def keyPressEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.KeypadModifier:
             self.setKeySequence(QKeySequence(event.keyCombination()))
@@ -255,9 +271,13 @@ class ActionDialog(QDialog):
         return action
 
 
-class ScriptsDialog(QDialog):
-    def __init__(self, store, runner, parent=None):
-        super().__init__(parent)
+class ScriptsWindow(QWidget):
+    def __init__(self, store, runner, bind_hotkeys):
+        super().__init__()
+        self.setObjectName("secondaryWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
+        self.bind_hotkeys = bind_hotkeys
         self.store, self.runner, self.scripts = store, runner, store.data["scripts"]
         self.setWindowTitle("Scripts and hotkeys")
         self.resize(820, 480)
@@ -276,6 +296,7 @@ class ScriptsDialog(QDialog):
         self.hotkey_edit = HotkeyEdit()
         self.hotkey_edit.setClearButtonEnabled(True)
         self.hotkey_edit.keySequenceChanged.connect(self.set_hotkey)
+        self.hotkey_edit.recording_changed.connect(bind_hotkeys)
         self.step_list = QListWidget()
         self.step_list.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         self.step_list.model().rowsMoved.connect(self.reorder_steps, Qt.ConnectionType.QueuedConnection)
@@ -293,7 +314,6 @@ class ScriptsDialog(QDialog):
             ("Run", self.run_script, step_buttons),
         ):
             button = QPushButton(text)
-            button.setAutoDefault(False)
             button.clicked.connect(handler)
             button_layout.addWidget(button)
 
@@ -302,6 +322,14 @@ class ScriptsDialog(QDialog):
             self.script_list.addItem(script["name"])
         self.script_list.setCurrentRow(0)
         self.show_script()
+        runner.manager.changed.connect(self.update_step_descriptions)
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        was_recording = self.hotkey_edit.recording
+        self.script_list.setFocus()
+        if not was_recording:
+            self.bind_hotkeys(False)
 
     def current_script(self):
         row = self.script_list.currentRow()
@@ -320,6 +348,7 @@ class ScriptsDialog(QDialog):
             self.script_list.takeItem(row)
             self.show_script()
             self.store.save_later()
+            self.bind_hotkeys(False)
 
     def run_script(self):
         if self.current_script():
@@ -344,6 +373,14 @@ class ScriptsDialog(QDialog):
             self.step_list.addItem(list_item)
         self.step_list.setCurrentRow(min(selected_row, self.step_list.count() - 1))
 
+    def update_step_descriptions(self):
+        script = self.current_script()
+        for row in range(self.step_list.count() if script else 0):
+            list_item = self.step_list.item(row)
+            description = describe(self.store, script["actions"][list_item.data(Qt.ItemDataRole.UserRole)])
+            if list_item.text() != description:
+                list_item.setText(description)
+
     def rename_script(self, name):
         if self.current_script():
             self.current_script()["name"] = name
@@ -360,6 +397,8 @@ class ScriptsDialog(QDialog):
                 script["hotkey"] = ""  # the newest assignment wins
         current_script["hotkey"] = hotkey
         self.store.save_later()
+        if not self.hotkey_edit.recording:
+            self.bind_hotkeys(False)
 
     def add_step(self):
         if not self.current_script():

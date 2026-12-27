@@ -4,7 +4,7 @@
    live #3ecf8e | alert #ff6b6b (muted fill #d13438) */
 
 QWidget { color: #e8eaf0; font-size: 13px; }
-QMainWindow, QDialog, QMessageBox { background: #0f1116; }
+QMainWindow, QDialog, QMessageBox, #secondaryWindow { background: #0f1116; }
 #sourcesContainer, #outputsContainer { background: transparent; }
 
 /* Columns */

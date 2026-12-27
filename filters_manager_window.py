@@ -1,8 +1,10 @@
 from fnmatch import fnmatchcase
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialogButtonBox, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
+                               QWidget)
 
 import filters
 from filter_tables import ADVANCED_FILTERS
@@ -10,9 +12,12 @@ from filter_tables import ADVANCED_FILTERS
 FILTER_SOURCES = ("PipeWire", "RNNoise", "DeepFilterNet", "LSP", "SWH")
 
 
-class ManageFiltersDialog(QDialog):
-    def __init__(self, manager, parent=None):
-        super().__init__(parent)
+class FiltersManagerWindow(QWidget):
+    def __init__(self, manager):
+        super().__init__()
+        self.setObjectName("secondaryWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
         self.manager = manager
         self.busy = False
         self.setWindowTitle("Manage filters")
@@ -57,13 +62,19 @@ class ManageFiltersDialog(QDialog):
         filters_layout.addWidget(self.filter_list)
 
         close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        close_buttons.rejected.connect(self.reject)
+        close_buttons.rejected.connect(self.close)
 
         layout = QVBoxLayout(self)
         layout.addWidget(packages_box)
         layout.addWidget(filters_box, 1)
         layout.addWidget(close_buttons)
-        self.refresh()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not event.spontaneous():
+            self.search_field.clear()
+            self.source_box.setCurrentIndex(0)
+            self.refresh()
 
     def refresh(self):
         for package_kind, (status_label, action_button) in self.package_widgets.items():
@@ -157,7 +168,8 @@ class ManageFiltersDialog(QDialog):
                 action_button.setEnabled(True)
             if error is not None:
                 for item_id, chain in previous_chains.items():
-                    self.manager.set_filters(item_id, chain)
+                    if item_id in self.manager.store.items:
+                        self.manager.set_filters(item_id, chain)
             elif installing:
                 enabled_kinds = set(self.manager.store.data["enabled_filters"]) | set(familiar_kinds)
                 self.manager.store.set_setting("enabled_filters", sorted(enabled_kinds))
@@ -176,6 +188,8 @@ class ManageFiltersDialog(QDialog):
         change_plugin = filters.download_plugin if installing else filters.uninstall_plugin
         self.manager.run_in_background(lambda: change_plugin(package_kind), finish)
 
-    def reject(self):
-        if not self.busy:
-            super().reject()
+    def closeEvent(self, event):
+        if self.busy:
+            event.ignore()
+            return
+        super().closeEvent(event)

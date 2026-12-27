@@ -4,7 +4,7 @@ from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu
 
 import filters
 from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
-from filters_dialog import FiltersDialog
+from filters_window import FiltersWindow
 from peak_meter import PeakMeter
 
 MAXIMUM_VOLUME_PERCENT = 150
@@ -97,7 +97,7 @@ class DeviceWidget(DraggableFrame):
             section_button = QPushButton("Filters")
             section_button.setObjectName("filtersButton")
             section_button.clicked.connect(
-                lambda: FiltersDialog.open_for(self.pipewire_manager, self.item_id, self.window())
+                lambda: FiltersWindow.open_for(self.pipewire_manager, self.item_id, self.window().manage_filters)
             )
         section_button.setProperty("role", "card")
         self.section_button = section_button

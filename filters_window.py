@@ -1,12 +1,12 @@
 import uuid
 
-from PySide6.QtCore import QSignalBlocker, Qt
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSlider,
                                QSplitter, QVBoxLayout, QWidget)
 
 import filters
-from manage_filters_dialog import ManageFiltersDialog
 from peak_meter import PeakMeter
 from spectrum_analyzer import SpectrumAnalyzer
 
@@ -17,34 +17,27 @@ METER_PANE_HEIGHT = 260
 SECTION_GAP = 8
 
 
-class FiltersDialog(QDialog):
+class FiltersWindow(QWidget):
     current = None
 
     @classmethod
-    def open_for(cls, manager, item_id, parent=None):
+    def open_for(cls, manager, item_id, manage_filters):
         """Only one filters window at a time."""
-        if cls.current is not None:
-            if cls.current.item_id == item_id:
-                cls.current.setWindowState(cls.current.windowState() & ~Qt.WindowState.WindowMinimized)
-                cls.current.show()
-                cls.current.raise_()
-                cls.current.activateWindow()
-                return
+        if cls.current is not None and cls.current.item_id != item_id:
             cls.current.close()
-        cls.current = cls(manager, item_id, parent)
-        cls.current.finished.connect(cls.forget)
+        if cls.current is None:
+            cls.current = cls(manager, item_id, manage_filters)
+        cls.current.setWindowState(cls.current.windowState() & ~Qt.WindowState.WindowMinimized)
         cls.current.show()
+        cls.current.raise_()
+        cls.current.activateWindow()
 
-    @classmethod
-    def forget(cls):
-        cls.current.deleteLater()
-        cls.current = None
-
-    def __init__(self, manager, item_id, parent=None):
-        super().__init__(parent)
+    def __init__(self, manager, item_id, manage_filters):
         # A normal window rather than a dialog, so the window manager can minimize and maximize it
-        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.WindowMinMaxButtonsHint
-                            | Qt.WindowType.WindowCloseButtonHint)
+        super().__init__()
+        self.setObjectName("secondaryWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        QShortcut(QKeySequence(Qt.Key.Key_Escape), self).activated.connect(self.close)
         self.manager, self.item_id = manager, item_id
         item = manager.store.items[item_id]
         self.chain = item.setdefault("filters", [])
@@ -56,16 +49,14 @@ class FiltersDialog(QDialog):
         add_button, remove_button = QPushButton("+ Add"), QPushButton("Remove")
         add_button.setProperty("role", "primary")
         self.add_menu = QMenu(self)
-        self.fill_add_menu()
+        self.add_menu.aboutToShow.connect(self.fill_add_menu)
         add_button.setMenu(self.add_menu)
         remove_button.clicked.connect(self.remove_filter)
         list_buttons = QHBoxLayout()
         list_buttons.addWidget(add_button)
         list_buttons.addWidget(remove_button)
         manage_button = QPushButton("Manage filters\u2026")
-        manage_button.clicked.connect(self.manage_filters)
-        for button in (add_button, remove_button, manage_button):
-            button.setAutoDefault(False)
+        manage_button.clicked.connect(manage_filters)
         list_panel = QWidget()
         list_panel.setFixedWidth(FILTER_LIST_WIDTH)
         list_layout = QVBoxLayout(list_panel)
@@ -115,7 +106,6 @@ class FiltersDialog(QDialog):
         manager.changed.connect(self.update_meter)
         manager.filters_failed.connect(self.show_failure)
         manager.filter_values_changed.connect(self.show_current_values)
-        self.finished.connect(self.close_meter)
         self.update_meter()
 
     def resizeEvent(self, event):
@@ -131,15 +121,9 @@ class FiltersDialog(QDialog):
     def fill_add_menu(self):
         self.add_menu.clear()
         enabled_kinds = self.manager.store.data["enabled_filters"]
-        for kind, (title, _) in filters.FILTERS.items():
-            installed = kind not in filters.PLUGINS or filters.plugin_path(kind) is not None
-            usable = filters.builtin_available(kind)
-            if kind in enabled_kinds and installed and usable:
+        for kind, (title, _) in list(filters.FILTERS.items()):
+            if kind in enabled_kinds and filters.is_installed(kind) and filters.builtin_available(kind):
                 self.add_menu.addAction(title, lambda kind=kind: self.add_filter(kind))
-
-    def manage_filters(self):
-        ManageFiltersDialog(self.manager, self).exec()
-        self.fill_add_menu()
 
     def fill(self, selected_row=0):
         with QSignalBlocker(self.filter_list):
@@ -234,7 +218,6 @@ class FiltersDialog(QDialog):
             control_row.addWidget(slider, 1)
             form.addRow(label, control_row)
         reset_button = QPushButton("Reset defaults")
-        reset_button.setAutoDefault(False)
         reset_button.clicked.connect(lambda: self.reset_filter(row))
         form.addRow(reset_button)
         scroll_area = QScrollArea()
@@ -252,7 +235,7 @@ class FiltersDialog(QDialog):
     def update_meter(self):
         item = self.manager.store.items.get(self.item_id)
         if item is None:
-            self.reject()
+            self.close()
             return
 
         if item["filters"] is not self.chain:
@@ -278,9 +261,12 @@ class FiltersDialog(QDialog):
             self.update_meter()
             QMessageBox.warning(self, "Filters", message)
 
-    def close_meter(self):
+    def closeEvent(self, event):
         self.manager.changed.disconnect(self.update_meter)
         self.manager.filters_failed.disconnect(self.show_failure)
         self.manager.filter_values_changed.disconnect(self.show_current_values)
         self.meter.set_target(None)
         self.spectrum.set_target(None)
+        super().closeEvent(event)
+        FiltersWindow.current = None
+        QTimer.singleShot(0, lambda: self.deleteLater())
