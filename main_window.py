@@ -18,6 +18,7 @@ from store import write_file
 from x11_window_watcher import X11WindowWatcher
 
 STATUS_MESSAGE_MILLISECONDS = 10000
+STARTUP_ARGUMENT = "--startup"
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "pipemixer.desktop"
 
 
@@ -207,6 +208,7 @@ class MainWindow(QMainWindow):
         command = [sys.executable]
         if not getattr(sys, "frozen", False):
             command.append(str(Path(__file__).resolve().with_name("main.py")))
+        command.append(STARTUP_ARGUMENT)
         quoted_command = " ".join(f'"{argument}"' for argument in command)
 
         try:

@@ -2,9 +2,12 @@ import os
 import sys
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from remote_control import InstanceServer, run_command, show_running_instance
+
+TRAY_WAIT_MILLISECONDS = 10000
 
 if getattr(sys, "frozen", False):
     original_library_path = os.environ.pop("LD_LIBRARY_PATH_ORIG", None)
@@ -26,7 +29,7 @@ application.setStyle("Fusion")
 application.setStyleSheet(Path(__file__).with_name("style.qss").read_text())
 
 try:
-    from main_window import MainWindow
+    from main_window import STARTUP_ARGUMENT, MainWindow
     from pipewire_manager import PipewireManager
 except (ImportError, OSError) as error:
     QMessageBox.critical(None, "PipeMixer", f"PipeMixer needs a library that is missing:\n\n{error}")
@@ -37,5 +40,10 @@ main_window = MainWindow(pipewire_manager)
 instance_server.start(main_window)
 application.aboutToQuit.connect(pipewire_manager.close)
 pipewire_manager.connect_to_pipewire()
-main_window.show()
+if STARTUP_ARGUMENT in arguments and pipewire_manager.store.data["close_to_tray"]:
+    QTimer.singleShot(
+        TRAY_WAIT_MILLISECONDS, lambda: None if QSystemTrayIcon.isSystemTrayAvailable() else main_window.show()
+    )
+else:
+    main_window.show()
 sys.exit(application.exec())
