@@ -19,6 +19,14 @@ class ScriptRunner(QObject):
                 self.run_actions(script_id, [dict(action) for action in script["actions"]])
                 break
 
+    def run_by_name(self, name):
+        matching_ids = [script["id"] for script in self.manager.store.scripts if script["name"] == name]
+        if not matching_ids:
+            raise ValueError(f"There is no script named \"{name}\"")
+        if len(matching_ids) > 1:
+            raise ValueError(f"There are {len(matching_ids)} scripts named \"{name}\", rename them so each is unique")
+        self.run(matching_ids[0])
+
     def run_actions(self, script_id, actions):
         saved_settings = self.saved_settings.setdefault(script_id, {})
         while actions:
