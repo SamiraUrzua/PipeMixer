@@ -148,8 +148,7 @@ class DeviceWidget(DraggableFrame):
         offline = not node_ids
         inactive = not offline and not manager.is_port_active(self.item_id)
         unplugged = not offline and not manager.is_port_available(self.item_id)
-        dimmed = offline or inactive or unplugged
-        collapsed = self.store.data["offline_display"] != "normal" and dimmed
+        collapsed = offline or inactive or unplugged
         muted = bool(item["muted"])
         media_class = manager.nodes[node_ids[0]]["media.class"] if node_ids else ""
         is_sink = media_class == "Audio/Sink"
@@ -167,14 +166,14 @@ class DeviceWidget(DraggableFrame):
         self.name_label.setText(f"{item['display_name']}{status}")
 
         self.level_block.setVisible(not collapsed)
-        self.refresh_level(item, adjustable=not offline and not inactive, collapsed=collapsed)
+        self.refresh_level(item, collapsed)
 
         jack = ("speaker" if is_sink else "microphone") if is_default else None
         if jack != self.jack:
             self.jack = jack
             self.update()
-        if self.property("offline") != dimmed or self.property("muted") != muted:
-            self.setProperty("offline", dimmed)
+        if self.property("offline") != collapsed or self.property("muted") != muted:
+            self.setProperty("offline", collapsed)
             self.setProperty("muted", muted)
             for widget in (self, *self.findChildren(QWidget)):
                 widget.style().unpolish(widget)
@@ -182,7 +181,7 @@ class DeviceWidget(DraggableFrame):
 
         self.refresh_rows(item, collapsed)
 
-    def refresh_level(self, item, adjustable, collapsed):
+    def refresh_level(self, item, collapsed):
         volume, muted = item["volume"], bool(item["muted"])
         show_peaks = self.store.data["show_peaks"] and not collapsed
         self.peak_meter.setVisible(show_peaks)
@@ -191,8 +190,6 @@ class DeviceWidget(DraggableFrame):
         self.level_grid.removeWidget(self.volume_slider)
         self.level_grid.addWidget(self.volume_slider, 0, 0, 1 if show_peaks else 3, 1)
 
-        self.volume_slider.setEnabled(adjustable)
-        self.mute_button.setEnabled(adjustable)
         self.mute_button.setChecked(muted)
         if not (self.volume_slider.isSliderDown() or self.volume_timer.isActive()):
             self.volume_slider.blockSignals(True)

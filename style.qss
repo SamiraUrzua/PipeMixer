@@ -105,7 +105,7 @@ QFrame#section { border: 1px solid palette(mid); border-radius: 6px; }
 QSplitter::handle { background: transparent; }
 
 /* Menus */
-QMenuBar { background: #0f1116; border-bottom: 1px solid #2c3140; padding: 0; }
+QMenuBar { background: #0f1116; border-bottom: 1px solid #2c3140; padding: 0; spacing: 0; }
 QMenuBar::item { background: transparent; padding: 6px 12px; }
 QMenuBar::item:selected { background: #2b3040; }
 QMenu { background: #181b23; border: 1px solid #2c3140; padding: 6px; }
@@ -120,8 +120,10 @@ QMenu::indicator:checked, QCheckBox::indicator:checked, QListWidget::indicator:c
 }
 QMenu::indicator { margin-left: 6px; }
 QCheckBox { spacing: 8px; }
-QMenu#settingsMenu { padding: 4px 0; }
-QMenu#settingsMenu::item { padding: 6px 24px 6px 12px; border-radius: 0; }
+QMenu#settingsMenu, QMenu#windowsMenu { padding: 4px 0; }
+QMenu#settingsMenu::item { padding: 6px 36px 6px 0; border-radius: 0; }
+QMenu#settingsMenu::indicator { subcontrol-origin: padding; subcontrol-position: center right; right: 12px; margin-left: 0; }
+QMenu#windowsMenu::item { padding: 6px 24px 6px 12px; border-radius: 0; }
 
 /* Dialog: tabs and lists */
 QTabWidget::pane { border: none; padding-top: 8px; }

@@ -30,7 +30,7 @@ class Store:
             "show_peaks": True,
             "allow_volume_boost": True,
             "close_to_tray": True,
-            "offline_display": "normal",
+            "hide_offline_devices": False,
             "enabled_filters": [
                 "rnnoise", "deepfilter", "gain", "highpass", "lowpass", "bandpass", "lowshelf", "highshelf", "peaking",
                 "notch", "delay", "dcblock", "zeroramp", "clamp", "noisegate", "swh_gate", "swh_sc4m",

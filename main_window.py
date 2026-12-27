@@ -1,8 +1,9 @@
 import subprocess
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
-from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon, QRegion
+from PySide6.QtGui import QGuiApplication, QIcon, QRegion
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 
 import hotkeys
@@ -13,9 +14,11 @@ from filters_window import FiltersWindow
 from filters_manager_window import FiltersManagerWindow
 from scripts import ScriptRunner
 from scripts_window import ScriptsWindow
+from store import write_file
 from x11_window_watcher import X11WindowWatcher
 
 STATUS_MESSAGE_MILLISECONDS = 10000
+AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "pipemixer.desktop"
 
 
 class MainWindow(QMainWindow):
@@ -38,6 +41,7 @@ class MainWindow(QMainWindow):
         for setting_name, label, available in (
             ("show_peaks", "Show peak meters", True),
             ("allow_volume_boost", "Allow volume above 100%", True),
+            ("hide_offline_devices", "Hide offline devices", True),
             ("close_to_tray", "Close to tray", QSystemTrayIcon.isSystemTrayAvailable()),
         ):
             setting_action = settings_menu.addAction(label)
@@ -48,20 +52,16 @@ class MainWindow(QMainWindow):
                 lambda checked, setting_name=setting_name: self.change_setting(setting_name, checked)
             )
 
-        offline_menu = settings_menu.addMenu("Offline devices")
-        offline_menu.setObjectName("settingsMenu")
-        offline_display_group = QActionGroup(self)
-        for offline_display, label in (("normal", "Normal"), ("short", "Short"), ("hidden", "Hidden")):
-            offline_action = offline_menu.addAction(label)
-            offline_action.setCheckable(True)
-            offline_action.setChecked(pipewire_manager.store.data["offline_display"] == offline_display)
-            offline_action.triggered.connect(
-                lambda _, offline_display=offline_display: self.change_setting("offline_display", offline_display)
-            )
-            offline_display_group.addAction(offline_action)
-        settings_menu.addAction("Manage filters\u2026").triggered.connect(self.manage_filters)
-        settings_menu.addAction("Scripts and hotkeys\u2026").triggered.connect(self.edit_scripts)
+        self.autostart_action = settings_menu.addAction("Open on system startup")
+        self.autostart_action.setCheckable(True)
+        self.autostart_action.setChecked(AUTOSTART_PATH.exists())
+        self.autostart_action.triggered.connect(self.change_autostart)
         settings_menu.addAction("Restart PipeWire").triggered.connect(self.restart_pipewire)
+
+        windows_menu = self.menuBar().addMenu("Windows")
+        windows_menu.setObjectName("windowsMenu")
+        windows_menu.addAction("Manage filters").triggered.connect(self.manage_filters)
+        windows_menu.addAction("Scripts and hotkeys").triggered.connect(self.edit_scripts)
 
         QApplication.setQuitOnLastWindowClosed(False)
         logo_icon = QIcon(str(Path(__file__).with_name("icons") / "logo.svg"))
@@ -170,7 +170,7 @@ class MainWindow(QMainWindow):
                     device_widget.refresh()
 
                 device_widget.setVisible(
-                    store.data["offline_display"] != "hidden" or bool(self.pipewire_manager.nodes_for_item(item_id))
+                    not store.data["hide_offline_devices"] or bool(self.pipewire_manager.nodes_for_item(item_id))
                 )
 
         QTimer.singleShot(0, self.equalize_columns)
@@ -202,6 +202,23 @@ class MainWindow(QMainWindow):
     def change_setting(self, setting_name, value):
         self.pipewire_manager.store.set_setting(setting_name, value)
         self.pipewire_manager.refresh_ui()
+
+    def change_autostart(self, enabled):
+        command = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            command.append(str(Path(__file__).resolve().with_name("main.py")))
+        quoted_command = " ".join(f'"{argument}"' for argument in command)
+
+        try:
+            if enabled:
+                write_file(
+                    AUTOSTART_PATH, f"[Desktop Entry]\nType=Application\nName=PipeMixer\nExec={quoted_command}\n"
+                )
+            else:
+                AUTOSTART_PATH.unlink(missing_ok=True)
+        except OSError as error:
+            self.autostart_action.setChecked(AUTOSTART_PATH.exists())
+            self.report(f"Could not change the startup setting: {error}")
 
     def show_window(self, window):
         window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
