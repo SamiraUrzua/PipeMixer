@@ -4,8 +4,8 @@ import time
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
                                QSlider, QSplitter, QVBoxLayout, QWidget)
 
 import filters
@@ -28,11 +28,12 @@ DRAG_SCROLL_MARGIN = 40
 class SettingsPanel(QWidget):
     """The settings of a filter, where dragging over the rows selects them to copy as text."""
 
-    def __init__(self, scroll_area, read_text, paste_settings):
+    def __init__(self, scroll_area, read_text, paste_settings, reset_settings):
         super().__init__()
         self.scroll_area = scroll_area
         self.read_text = read_text
         self.paste_settings = paste_settings
+        self.reset_settings = reset_settings
         self.row_widgets = []
         self.anchor_row = 0
         self.dragged_row = 0
@@ -79,6 +80,12 @@ class SettingsPanel(QWidget):
         else:
             self.select_rows({row})
 
+    def mouseDoubleClickEvent(self, event):
+        self.mousePressEvent(event)
+        is_plain_click = event.button() == Qt.MouseButton.LeftButton and not event.modifiers()
+        if is_plain_click and self.row_widgets:
+            self.reset_settings(self.selected_rows)
+
     def mouseMoveEvent(self, event):
         if not event.buttons() & Qt.MouseButton.LeftButton or not self.row_widgets:
             return
@@ -107,6 +114,9 @@ class SettingsPanel(QWidget):
         menu = QMenu(self)
         menu.addAction("Copy", self.copy_selected).setEnabled(bool(self.selected_rows))
         menu.addAction("Paste", self.paste_settings)
+        menu.addAction("Reset to default", lambda: self.reset_settings(self.selected_rows)).setEnabled(
+            bool(self.selected_rows)
+        )
         menu.addAction("Select all", self.select_all)
         menu.exec(event.globalPos())
         menu.deleteLater()
@@ -147,8 +157,7 @@ class FiltersWindow(QWidget):
         self.filter_controller = manager.filter_controller
         item = manager.store.items[item_id]
         self.chain = item.setdefault("filters", [])
-        self.undo_chains = []
-        self.redo_chains = []
+        self.undo_chains, self.redo_chains = self.filter_controller.histories.setdefault(item_id, ([], []))
         self.last_edit_key = None
         self.last_edit_at = 0
         self.setWindowTitle(f"Filters: {item['display_name']}")
@@ -171,6 +180,7 @@ class FiltersWindow(QWidget):
         for standard_key, handler in (
             (QKeySequence.StandardKey.Copy, self.copy_filters),
             (QKeySequence.StandardKey.Paste, self.paste_filters),
+            (Qt.Key.Key_F2, self.rename_filter),
         ):
             shortcut = QShortcut(QKeySequence(standard_key), self.filter_list)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
@@ -182,11 +192,11 @@ class FiltersWindow(QWidget):
             (self.redo_button, QKeySequence.StandardKey.Redo, self.redo),
         ):
             key_sequence = QKeySequence(standard_key)
-            button.setEnabled(False)
             button.setToolTip(key_sequence.toString(QKeySequence.SequenceFormat.NativeText))
             button.clicked.connect(handler)
             QShortcut(key_sequence, self).activated.connect(handler)
             history_buttons.addWidget(button)
+        self.update_history_buttons()
         self.toggle_all_button = QPushButton()
         self.toggle_all_button.clicked.connect(self.toggle_all_filters)
         manage_button = QPushButton("Manage filters\u2026")
@@ -264,8 +274,8 @@ class FiltersWindow(QWidget):
         with QSignalBlocker(self.filter_list):
             self.filter_list.clear()
             for entry in self.chain:
-                title, _ = filters.filter_definition(entry["type"])
-                list_item = QListWidgetItem(f"\u2630  {title}")
+                list_item = QListWidgetItem(f"\u2630  {filters.filter_title(entry)}")
+                list_item.setToolTip(filters.filter_definition(entry["type"])[0])
                 list_item.setData(Qt.ItemDataRole.UserRole, entry["id"])
                 list_item.setFlags(list_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 list_item.setCheckState(Qt.CheckState.Checked if entry["enabled"] else Qt.CheckState.Unchecked)
@@ -323,7 +333,7 @@ class FiltersWindow(QWidget):
         changed_rows = [row for row, entry in enumerate(restored_chain) if entry not in current_chain]
         selected_row = current_row if current_row in changed_rows or not changed_rows else changed_rows[0]
         current_states, restored_states = (
-            [(entry["id"], entry["enabled"]) for entry in chain] for chain in (current_chain, restored_chain)
+            [(entry["id"], entry["enabled"], entry.get("name")) for entry in chain] for chain in (current_chain, restored_chain)
         )
         self.filter_controller.set_filters(self.item_id, restored_chain)
         if selected_row == current_row and restored_states == current_states:
@@ -362,9 +372,29 @@ class FiltersWindow(QWidget):
         menu.addAction("Paste", self.paste_filters)
         menu.addAction("Select all", self.filter_list.selectAll).setEnabled(has_selection)
         menu.addSeparator()
+        menu.addAction("Rename\u2026", self.rename_filter).setEnabled(has_selection)
         menu.addAction("Remove", self.remove_filter).setEnabled(has_selection)
         menu.exec(self.filter_list.viewport().mapToGlobal(position))
         menu.deleteLater()
+
+    def rename_filter(self):
+        row = self.filter_list.currentRow()
+        if row < 0:
+            return
+
+        entry = self.chain[row]
+        original_title, _ = filters.filter_definition(entry["type"])
+        name, accepted = QInputDialog.getText(
+            self, "Rename filter", f"Name for {original_title}\nLeave it empty to use the original name",
+            text=filters.filter_title(entry),
+        )
+        name = name.strip()
+        if name == original_title:
+            name = ""
+        if accepted and name != entry.get("name", ""):
+            self.remember_change()
+            self.filter_controller.rename_filter(self.item_id, entry["id"], name)
+            self.reload_chain(row)
 
     def copy_filters(self):
         text = filters.filters_to_text([self.chain[row] for row in self.selected_rows()])
@@ -412,8 +442,8 @@ class FiltersWindow(QWidget):
         has_changed_settings = False
         for row in rows:
             entry = self.chain[row]
-            filter_title, controls = filters.filter_definition(entry["type"])
-            filter_titles.append(filter_title)
+            _, controls = filters.filter_definition(entry["type"])
+            filter_titles.append(filters.filter_title(entry))
             default_values = {control.name: control.default for control in controls}
             if any(value != default_values.get(control_name) for control_name, value in entry["values"].items()):
                 has_changed_settings = True
@@ -456,6 +486,17 @@ class FiltersWindow(QWidget):
         if text != self.values_field.text():
             self.values_field.setText(text)
             self.values_field.setCursorPosition(0)
+
+    def reset_settings(self, setting_rows):
+        values = self.chain[self.filter_list.currentRow()]["values"]
+        controls = [control for _, _, _, control in self.control_fields.values()]
+        default_values = {
+            controls[setting_row].name: controls[setting_row].default
+            for setting_row in setting_rows
+            if values.get(controls[setting_row].name, controls[setting_row].default) != controls[setting_row].default
+        }
+        if default_values:
+            self.change_values(default_values)
 
     def change_values(self, values):
         self.values_field.setModified(False)
@@ -509,7 +550,7 @@ class FiltersWindow(QWidget):
 
         scroll_area = QScrollArea()
         panel = SettingsPanel(
-            scroll_area, lambda: filters.filters_to_text([self.chain[row]]), self.paste_settings
+            scroll_area, lambda: filters.filters_to_text([self.chain[row]]), self.paste_settings, self.reset_settings
         )
         form = QFormLayout(panel)
         self.values_field = QLineEdit()
@@ -551,10 +592,19 @@ class FiltersWindow(QWidget):
             slider.sliderPressed.connect(self.end_edit)
             slider.valueChanged.connect(slider_moved)
             number_field.valueChanged.connect(number_changed)
+            reset_setting_button = QPushButton("\u21ba")
+            reset_setting_button.setProperty("role", "icon")
+            reset_setting_button.setAccessibleName(f"Reset {control.label}")
+            reset_setting_button.setToolTip("Reset to default")
+            reset_setting_button.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+            reset_setting_button.clicked.connect(
+                lambda _, setting_row=len(self.control_fields): self.reset_settings({setting_row})
+            )
             self.control_fields[control.name] = (number_field, slider, scale, control)
             control_row = QHBoxLayout()
             control_row.addWidget(number_field)
             control_row.addWidget(slider, 1)
+            control_row.addWidget(reset_setting_button)
             form.addRow(control.label, control_row)
         panel.row_widgets = [number_field for number_field, *_ in self.control_fields.values()]
         self.update_values_field()

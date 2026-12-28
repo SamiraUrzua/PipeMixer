@@ -51,7 +51,7 @@ def input_choices(manager, kind, source_id=None):
     if source_id in DEFAULT_DEVICES:
         source_id = manager.default_item_id(source_id.removeprefix("default_"))
     return [
-        (filters.filter_definition(entry["type"])[0], entry["id"], entry["type"])
+        (filters.filter_title(entry), entry["id"], entry["type"])
         for entry in items.get(source_id, {}).get("filters", [])
     ]
 

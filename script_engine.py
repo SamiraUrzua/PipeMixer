@@ -341,9 +341,10 @@ class Filter(Input):
         chain = item.get("filters", [])
         entries = [entry for entry in chain if entry["type"] == self.filter_type]
         if not entries and self.script.is_command:
-            titles = [filters.filter_definition(entry["type"])[0] for entry in chain]
-            entries = [
-                entry for entry, title in zip(chain, titles) if title.casefold() == str(self.filter_type).casefold()
+            titles = [filters.filter_title(entry) for entry in chain]
+            wanted_title = str(self.filter_type).casefold()
+            entries = [entry for entry, title in zip(chain, titles) if title.casefold() == wanted_title] or [
+                entry for entry in chain if filters.filter_definition(entry["type"])[0].casefold() == wanted_title
             ]
             if not entries:
                 raise ScriptError(

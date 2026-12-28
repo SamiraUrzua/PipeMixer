@@ -45,12 +45,9 @@ QDialogButtonBox QPushButton:default:disabled { background: #222633; border-colo
 
 QPushButton[role="card"] { padding: 0 8px; min-width: 82px; max-width: 82px; }
 
-QPushButton[role="icon"] {
-    background: transparent; border: none; border-radius: 4px; padding: 0;
-    color: #9aa2b5; font-size: 12px;
-    min-width: 20px; max-width: 20px; min-height: 20px; max-height: 20px;
-}
-QPushButton[role="icon"]:hover { background: transparent; color: #ff6b6b; }
+QPushButton[role="icon"] { padding: 0; min-width: 28px; max-width: 28px; color: #9aa2b5; font-size: 16px; }
+QPushButton[role="icon"]:hover { color: #e8eaf0; }
+QPushButton[role="icon"][accessibleName="Remove"]:hover { background: #d13438; border-color: #d13438; color: #ffffff; }
 
 #connectSourcesButton { color: #a3aaff; }
 #defaultButton:checked { background: #8b93ff; border-color: #8b93ff; color: #0f1116; }

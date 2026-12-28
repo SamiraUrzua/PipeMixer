@@ -229,7 +229,7 @@ class DeviceWidget(DraggableFrame):
             highlighted_buttons, is_active = [self.priority_button], self.store.has_priority(self.item_id)
         else:
             rows = [
-                (entry["id"], filters.filter_definition(entry["type"])[0], None, entry["enabled"], False)
+                (entry["id"], filters.filter_title(entry), None, entry["enabled"], False)
                 for entry in item.get("filters", [])
             ]
             self.offline_filters_button.setVisible(collapsed)
@@ -266,7 +266,7 @@ class DeviceWidget(DraggableFrame):
             row = DraggableFrame(row_key)
             row.setObjectName("connectedSourceRow")
             row_layout = QHBoxLayout(row)
-            row_layout.setContentsMargins(8, 2, 0 if self.is_output else 8, 2)
+            row_layout.setContentsMargins(8, 2, 8, 2)
             if icon_name is not None:
                 row_icon = QLabel()
                 row_icon.setObjectName("connectedSourceIcon")

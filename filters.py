@@ -58,6 +58,10 @@ def filter_definition(kind):
     return FILTERS.get(kind, ("Missing filter", []))
 
 
+def filter_title(entry):
+    return entry.get("name") or filter_definition(entry["type"])[0]
+
+
 def find_filter(chain, filter_id):
     return next((entry for entry in chain if entry["id"] == filter_id), None)
 
@@ -119,6 +123,8 @@ def filters_to_text(chain):
         if entry["type"] not in FILTERS:
             continue
         title, controls = FILTERS[entry["type"]]
+        if entry.get("name"):
+            title = f'{title} "{entry["name"]}"'
         lines = [title if entry["enabled"] else f"{title} [off]"]
         for control in controls:
             scale, _ = display_format(entry["type"], control)
@@ -150,13 +156,18 @@ def filters_from_text(text, untitled_kind=None):
         if not line:
             continue
 
-        kind = kinds_by_title.get(line.removesuffix("[off]").strip().casefold())
+        title = line.removesuffix("[off]").strip()
+        kind, name = kinds_by_title.get(title.casefold()), ""
+        named_title = re.fullmatch(r'(.+?) "(.+)"', title)
+        if kind is None and named_title is not None:
+            kind, name = kinds_by_title.get(named_title[1].casefold()), named_title[2]
         if kind is not None:
             controls = FILTERS[kind][1]
             controls_by_label = {control.label.strip().casefold(): control for control in controls}
             entries.append({
                 "id": str(uuid.uuid4()),
                 "type": kind,
+                "name": name,
                 "enabled": not line.endswith("[off]"),
                 "values": {},
             })
@@ -167,7 +178,8 @@ def filters_from_text(text, untitled_kind=None):
         number_match = re.fullmatch(r"\s*([-+]?\d+(?:\.\d+)?)\s*[A-Za-z%]*", value_text)
         if control is None or number_match is None:
             ignored_lines.append(line)
-            if control is None and number_match is None:
+            is_untitled = untitled_kind is not None and len(entries) == 1
+            if control is None and number_match is None and not is_untitled:
                 controls_by_label = {}
             continue
 
@@ -334,6 +346,7 @@ class FilterController(QObject):
         self.unsaved_item_ids = set()
         self.applying_chains = {}
         self.ramps = {}
+        self.histories = {}
         load_system_plugins()
 
         self.save_timer = manager.create_timer(FILTER_SAVE_DELAY_MILLISECONDS, self.save_configurations)
@@ -373,6 +386,12 @@ class FilterController(QObject):
     def remove_filters(self, item_id, filter_ids):
         chain = self.store.items[item_id]["filters"]
         self.set_filters(item_id, [entry for entry in chain if entry["id"] not in filter_ids])
+
+    def rename_filter(self, item_id, filter_id, name):
+        chain = self.store.items[item_id]["filters"]
+        self.set_filters(
+            item_id, [dict(entry, name=name) if entry["id"] == filter_id else dict(entry) for entry in chain]
+        )
 
     def set_filter_enabled(self, item_id, filter_id, enabled):
         chain = self.store.items[item_id]["filters"]
