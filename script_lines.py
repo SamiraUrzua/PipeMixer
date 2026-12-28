@@ -17,6 +17,11 @@ NUMBER_PATTERN = rf"-?\d+(?:\.\d+)?|{NAME_PATTERN}"
 TEMPLATE_PART = re.compile(
     r"\{(?P<placeholder>\w+)\}|(?P<unit> [%s]$)|(?P<gap>(?<=[\w}]) (?=[\w{]))|(?P<space> )|[^ {]+"
 )
+INPUT_PATTERN = re.compile(
+    r'''^(?P<start>[ \t]*(?:local\s+)?(?P<name>\w+)\s*=\s*input\.(?:(?:device|sound)\(|filter\(\w+\s*,\s*"[^"]*"))'''
+    r'''(?:\s*,?\s*"(?P<chosen_id>[^"]*)")?\)''',
+    re.MULTILINE,
+)
 
 
 class Field(NamedTuple):
@@ -213,6 +218,26 @@ WORDS_PATTERNS = [
 def remove_ids(code):
     code = re.sub(r'input\.(device|sound)\("[^"]*"\)', r"input.\1()", code)
     return re.sub(r'(input\.filter\(\w+\s*,\s*"[^"]*")\s*,\s*"[^"]*"\)', r"\1)", code)
+
+
+def read_ids(code):
+    """The chosen ids that remove_ids takes out, by the name of their input."""
+    return {
+        input_match["name"]: input_match["chosen_id"]
+        for input_match in INPUT_PATTERN.finditer(code)
+        if input_match["chosen_id"]
+    }
+
+
+def restore_ids(code, chosen_ids):
+    def restore_id(input_match):
+        chosen_id = chosen_ids.get(input_match["name"])
+        if input_match["chosen_id"] or not chosen_id:
+            return input_match[0]
+        separator = "" if input_match["start"].endswith("(") else ", "
+        return f'{input_match["start"]}{separator}"{chosen_id}")'
+
+    return INPUT_PATTERN.sub(restore_id, code)
 
 
 def read_line(code_line):

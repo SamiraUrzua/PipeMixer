@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtCore import QEvent, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QMessageBox, QPlainTextEdit, QPushButton,
                                QSplitter, QVBoxLayout, QWidget)
@@ -10,12 +10,9 @@ from filters_window import SECTION_GAP
 from hotkeys import MODIFIER_MASK, MODIFIER_MASKS, USES_PORTAL
 from script_editor import ScriptEditor
 from script_engine import ScriptError, syntax_error
-from script_lines import remove_ids
-from store import write_file
+from store import SCRIPT_FILE_SUFFIX, SCRIPTS_DIRECTORY, read_script_file, script_file_content, write_file
 
-SCRIPT_FILE_SUFFIX = ".lua"
 SCRIPT_FILE_FILTER = f"Lua scripts (*{SCRIPT_FILE_SUFFIX})"
-RELEASE_WAITS_LINE = "release_waits = true\n"
 MODIFIER_KEYS = (
     Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_Meta,
     Qt.Key.Key_Super_L, Qt.Key.Key_Super_R,
@@ -141,6 +138,7 @@ class ScriptsWindow(QWidget):
             ("Delete script", self.delete_script),
             ("Import\u2026", self.import_script),
             ("Export\u2026", self.export_script),
+            ("Open folder", self.open_scripts_folder),
         ):
             button = QPushButton(text)
             button.clicked.connect(lambda _, handler=handler: handler())
@@ -158,7 +156,7 @@ class ScriptsWindow(QWidget):
 
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("Name")
-        self.name_edit.textEdited.connect(self.rename_script)
+        self.name_edit.editingFinished.connect(self.rename_script)
         self.hotkey_edit = HotkeyEdit()
         self.hotkey_edit.recorded.connect(self.set_hotkey)
         self.hotkey_edit.recording_changed.connect(bind_hotkeys)
@@ -254,7 +252,7 @@ class ScriptsWindow(QWidget):
 
         self.script_editor.load(None)
         self.runner.unload(script["id"])
-        self.store.remove_script(script["id"])
+        self.store.remove_script(script)
         self.script_list.takeItem(self.script_list.currentRow())
         self.show_script()
         self.bind_hotkeys(False)
@@ -265,10 +263,8 @@ class ScriptsWindow(QWidget):
             return
 
         try:
-            name, code = Path(file_path).stem, Path(file_path).read_text()
-            release_waits = code.startswith(RELEASE_WAITS_LINE)
-            if release_waits:
-                code = code.removeprefix(RELEASE_WAITS_LINE).lstrip("\n")
+            name = Path(file_path).stem
+            code, release_waits = read_script_file(Path(file_path))
             error = syntax_error(code)
             if error is not None:
                 raise error
@@ -287,16 +283,21 @@ class ScriptsWindow(QWidget):
         if not script:
             return
 
-        suggested_path = Path.home() / f"{script['name'].replace('/', '-')}{SCRIPT_FILE_SUFFIX}"
+        suggested_path = Path.home() / f"{script['name']}{SCRIPT_FILE_SUFFIX}"
         file_path, _ = QFileDialog.getSaveFileName(self, "Export script", str(suggested_path), SCRIPT_FILE_FILTER)
         if not file_path:
             return
 
-        header = f"{RELEASE_WAITS_LINE}\n" if script["release_waits"] else ""
         try:
-            write_file(Path(file_path), f"{header}{remove_ids(script['code']).rstrip()}\n")
+            write_file(Path(file_path), script_file_content(script["code"], script["release_waits"]))
         except OSError as error:
             QMessageBox.warning(self, "Export script", f"Could not export the script: {error}")
+
+    def open_scripts_folder(self):
+        self.script_editor.save()
+        SCRIPTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(SCRIPTS_DIRECTORY))):
+            QMessageBox.warning(self, "Open folder", f"Could not open {SCRIPTS_DIRECTORY}")
 
     def show_script(self):
         self.script_editor.save()
@@ -360,10 +361,17 @@ class ScriptsWindow(QWidget):
         if script:
             self.runner.stop(script["id"])
 
-    def rename_script(self, name):
-        if self.current_script():
-            self.store.update_script(self.current_script()["id"], name=name)
-            self.script_list.currentItem().setText(name)
+    def rename_script(self):
+        script = self.current_script()
+        if not script or self.name_edit.text().strip() == script["name"]:
+            return
+
+        try:
+            self.store.rename_script(script, self.name_edit.text())
+        except OSError as error:
+            self.show_message(f"Could not rename the script: {error}")
+        self.name_edit.setText(script["name"])
+        self.script_list.currentItem().setText(script["name"])
 
     def set_hotkey(self, hotkey, key_code):
         script = self.current_script()

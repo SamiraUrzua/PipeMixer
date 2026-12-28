@@ -4,8 +4,16 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 
+from script_lines import read_ids, remove_ids, restore_ids
+
 CONFIG_DIRECTORY = Path.home() / ".config" / "pipemixer"
 STORE_PATH = CONFIG_DIRECTORY / "store.json"
+SCRIPTS_DIRECTORY = CONFIG_DIRECTORY / "scripts"
+SCRIPT_FILE_SUFFIX = ".lua"
+SCRIPT_FILE_NAME_LIMIT_BYTES = 200
+RELEASE_WAITS_LINE = "release_waits = true\n"
+UNSAVED_ITEM_STATE = {"volume": None, "muted": None}
+SCRIPT_DEFAULTS = {"hotkey": "", "hotkey_code": None, "blocks_input": True}
 SAVE_DELAY_MILLISECONDS = 1000
 DEFAULT_PRIORITY = {"source_ids": [], "trigger_level": -40, "lowered_volume": 0.5, "restore_seconds": 1}
 NEW_SCRIPT_CODE = "function pressed()\nend\n\nfunction released()\nend\n"
@@ -18,13 +26,28 @@ def write_file(path, content):
     temporary_path.replace(path)
 
 
+def script_file_path(name):
+    return SCRIPTS_DIRECTORY / f"{name}{SCRIPT_FILE_SUFFIX}"
+
+
+def read_script_file(path):
+    code = path.read_text()
+    release_waits = code.startswith(RELEASE_WAITS_LINE)
+    if release_waits:
+        code = code.removeprefix(RELEASE_WAITS_LINE).lstrip("\n")
+    return code, release_waits
+
+
+def script_file_content(code, release_waits):
+    header = f"{RELEASE_WAITS_LINE}\n" if release_waits else ""
+    return f"{header}{remove_ids(code).rstrip()}\n"
+
+
 class Store:
     def __init__(self):
         self.data = {
             "sources": {},
             "outputs": {},
-            "connections": [],
-            "scripts": [],
             "simple_scripts": True,
             "sounds": {},
             "window_size": None,
@@ -43,11 +66,34 @@ class Store:
         }
         if STORE_PATH.exists():
             self.data.update(json.loads(STORE_PATH.read_text()))
+        for item in self.items.values():
+            item.update(UNSAVED_ITEM_STATE)
+        saved_scripts = self.data.pop("scripts", [])
 
         self.save_timer = QTimer()
         self.save_timer.setSingleShot(True)
         self.save_timer.setInterval(SAVE_DELAY_MILLISECONDS)
         self.save_timer.timeout.connect(self.save)
+
+        saved_file_names = {script["file_name"] for script in saved_scripts}
+        new_scripts = [
+            {"id": str(uuid.uuid4()), **SCRIPT_DEFAULTS, "file_name": script_path.name}
+            for script_path in sorted(SCRIPTS_DIRECTORY.glob(f"*{SCRIPT_FILE_SUFFIX}"))
+            if script_path.name not in saved_file_names
+        ]
+        self.scripts = []
+        for script in saved_scripts + new_scripts:
+            script_path = SCRIPTS_DIRECTORY / script.pop("file_name")
+            try:
+                code, release_waits = read_script_file(script_path)
+            except (OSError, ValueError) as error:
+                print(f"Could not read the script {script_path}: {error}")
+                continue
+
+            chosen_ids = script.pop("chosen_ids", {})
+            script.update(name=script_path.stem, code=restore_ids(code, chosen_ids), release_waits=release_waits)
+            self.scripts.append(script)
+        self.save_later()
 
     @property
     def sources(self):
@@ -63,11 +109,11 @@ class Store:
 
     @property
     def connections(self):
-        return self.data["connections"]
-
-    @property
-    def scripts(self):
-        return self.data["scripts"]
+        return [
+            {"source_id": source_id, "output_id": output_id, "enabled": enabled}
+            for output_id, output in self.outputs.items()
+            for source_id, enabled in output["sources"].items()
+        ]
 
     def has_filters(self, item_id):
         return bool(self.items[item_id].get("filters"))
@@ -97,11 +143,10 @@ class Store:
             "display_name": display_name,
             "device_name": None if is_virtual else display_name,
             "icon": icon,
-            "volume": None,
-            "muted": None,
+            **UNSAVED_ITEM_STATE,
         }
         if section == "outputs":
-            item.update(is_virtual=is_virtual, sources_open=True)
+            item.update(is_virtual=is_virtual, sources={}, sources_open=True)
         else:
             item["is_app"] = is_app
         self.data[section][item_id] = item
@@ -117,9 +162,8 @@ class Store:
 
     def remove_item(self, item_id):
         del (self.sources if item_id in self.sources else self.outputs)[item_id]
-        self.data["connections"] = [
-            connection for connection in self.connections if item_id not in (connection["source_id"], connection["output_id"])
-        ]
+        for output in self.outputs.values():
+            output["sources"].pop(item_id, None)
         self.save_later()
 
     def rename_item(self, item_id, display_name):
@@ -127,10 +171,7 @@ class Store:
         self.save_later()
 
     def set_volume_state(self, item_id, volume, muted):
-        item = self.items[item_id]
-        if (item["volume"], item["muted"]) != (volume, muted):
-            item.update(volume=volume, muted=muted)
-            self.save_later()
+        self.items[item_id].update(volume=volume, muted=muted)
 
     def set_filters(self, item_id, chain):
         item = self.items[item_id]
@@ -140,32 +181,24 @@ class Store:
         self.save_later()
 
     def set_connection(self, source_id, output_id, enabled):
-        for connection in self.connections:
-            if connection["source_id"] == source_id and connection["output_id"] == output_id:
-                connection["enabled"] = enabled
-                break
-        else:
-            if not any(connection["output_id"] == output_id for connection in self.connections):
-                self.outputs[output_id]["sources_open"] = True
-            self.connections.append({"source_id": source_id, "output_id": output_id, "enabled": enabled})
-
+        output = self.outputs[output_id]
+        if not output["sources"]:
+            output["sources_open"] = True
+        output["sources"][source_id] = enabled
         self.save_later()
 
     def move_connection(self, source_id, output_id, position):
-        output_connections = [connection for connection in self.connections if connection["output_id"] == output_id]
-        other_connections = [connection for connection in self.connections if connection["output_id"] != output_id]
-        moved_connection = next(connection for connection in output_connections if connection["source_id"] == source_id)
-        output_connections.remove(moved_connection)
-        output_connections.insert(position, moved_connection)
-        self.data["connections"] = other_connections + output_connections
+        output_sources = self.outputs[output_id]["sources"]
+        ordered_source_ids = list(output_sources)
+        ordered_source_ids.remove(source_id)
+        ordered_source_ids.insert(position, source_id)
+        self.outputs[output_id]["sources"] = {
+            ordered_id: output_sources[ordered_id] for ordered_id in ordered_source_ids
+        }
         self.save_later()
 
     def remove_connection(self, source_id, output_id):
-        self.data["connections"] = [
-            connection
-            for connection in self.connections
-            if not (connection["source_id"] == source_id and connection["output_id"] == output_id)
-        ]
+        self.outputs[output_id]["sources"].pop(source_id, None)
         self.save_later()
 
     def device_kind(self, item_id):
@@ -173,16 +206,34 @@ class Store:
             return "output"
         return "app" if self.sources[item_id].get("is_app") else "microphone"
 
+    def free_script_name(self, name):
+        shortened_name = name.replace("/", "-").encode(errors="ignore")[:SCRIPT_FILE_NAME_LIMIT_BYTES]
+        base_name = shortened_name.decode(errors="ignore").strip() or "Script"
+        free_name, number = base_name, 2
+        while script_file_path(free_name).exists():
+            free_name = f"{base_name} {number}"
+            number += 1
+        return free_name
+
+    def write_script(self, script):
+        write_file(script_file_path(script["name"]), script_file_content(script["code"], script["release_waits"]))
+
     def add_script(self, name="New script", code=NEW_SCRIPT_CODE, release_waits=False):
-        self.scripts.append({
+        script = {
             "id": str(uuid.uuid4()),
-            "name": name,
-            "hotkey": "",
-            "hotkey_code": None,
-            "blocks_input": True,
-            "release_waits": release_waits,
+            **SCRIPT_DEFAULTS,
+            "name": self.free_script_name(name),
             "code": code,
-        })
+            "release_waits": release_waits,
+        }
+        self.write_script(script)
+        self.scripts.append(script)
+        self.save_later()
+
+    def rename_script(self, script, name):
+        free_name = self.free_script_name(name)
+        script_file_path(script["name"]).rename(script_file_path(free_name))
+        script["name"] = free_name
         self.save_later()
 
     def add_sound(self, sound_path):
@@ -194,8 +245,9 @@ class Store:
         self.save_later()
         return sound_id
 
-    def remove_script(self, script_id):
-        self.data["scripts"] = [script for script in self.scripts if script["id"] != script_id]
+    def remove_script(self, script):
+        script_file_path(script["name"]).unlink(missing_ok=True)
+        self.scripts.remove(script)
         self.save_later()
 
     def update_script(self, script_id, **changes):
@@ -203,6 +255,8 @@ class Store:
         for script in self.scripts:
             if script["id"] == script_id:
                 script.update(changes)
+                if "code" in changes or "release_waits" in changes:
+                    self.write_script(script)
             elif new_hotkey_code and script["hotkey_code"] == new_hotkey_code:
                 script.update(hotkey="", hotkey_code=None)  # the newest assignment wins
         self.save_later()
@@ -212,4 +266,19 @@ class Store:
 
     def save(self):
         self.save_timer.stop()
-        write_file(STORE_PATH, json.dumps(self.data, indent=2))
+        script_assignments = [
+            {
+                "file_name": script_file_path(script["name"]).name,
+                **{key: script[key] for key in ("id", *SCRIPT_DEFAULTS)},
+                "chosen_ids": read_ids(script["code"]),
+            }
+            for script in self.scripts
+        ]
+        saved_items = {
+            section: {
+                item_id: {key: value for key, value in item.items() if key not in UNSAVED_ITEM_STATE}
+                for item_id, item in self.data[section].items()
+            }
+            for section in ("sources", "outputs")
+        }
+        write_file(STORE_PATH, json.dumps({**self.data, **saved_items, "scripts": script_assignments}, indent=2))

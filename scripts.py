@@ -65,14 +65,10 @@ class ScriptRunner(QObject):
         self.start(script_id, ["pressed", "released"])
 
     def run_by_name(self, name):
-        matching_scripts = [script for script in self.manager.store.scripts if script["name"] == name]
-        if not matching_scripts:
+        script = next((script for script in self.manager.store.scripts if script["name"] == name), None)
+        if script is None:
             raise ValueError(f"There is no script named \"{name}\"")
-        if len(matching_scripts) > 1:
-            raise ValueError(
-                f"There are {len(matching_scripts)} scripts named \"{name}\", rename them so each is unique"
-            )
-        self.run(matching_scripts[0]["id"])
+        self.run(script["id"])
 
     def run_code(self, code, on_output, on_finished):
         """Runs code from the terminal, where inputs are found by name and can be used right away."""

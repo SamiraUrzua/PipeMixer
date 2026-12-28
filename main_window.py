@@ -212,7 +212,7 @@ class MainWindow(QMainWindow):
 
         self.hotkeys.bind([(script["id"], script["name"], script["hotkey"], script["hotkey_code"],
                             script["blocks_input"])
-                           for script in self.pipewire_manager.store.data["scripts"] if script["hotkey_code"]])
+                           for script in self.pipewire_manager.store.scripts if script["hotkey_code"]])
 
     def edit_scripts(self):
         self.show_window(self.scripts_window)
