@@ -1,6 +1,7 @@
 import inspect
 import math
 import re
+from pathlib import Path
 from typing import NamedTuple
 
 from lupa.lua54 import LuaRuntime, lua_type
@@ -214,9 +215,24 @@ class Device(Input):
                     f"{DEFAULT_DEVICES[self.device_id][0]}: that device is not in PipeMixer, add it first"
                 )
             return item_id
-        if self.device_id not in self.store.items:
+        if self.device_id in self.store.items:
+            return self.device_id
+        if not self.script.is_command:
             raise ScriptError("Choose this device first")
-        return self.device_id
+
+        items = self.store.items
+        matching_ids = [
+            item_id for item_id, item in items.items()
+            if item["display_name"].casefold() == str(self.device_id).casefold()
+        ]
+        if not matching_ids:
+            names = ", ".join(item["display_name"] for item in items.values())
+            raise ScriptError(f'There is no device named "{self.device_id}", the devices are: {names}')
+        if len(matching_ids) > 1:
+            raise ScriptError(
+                f'There are {len(matching_ids)} devices named "{self.device_id}", rename them so each is unique'
+            )
+        return matching_ids[0]
 
     def find_connection(self, output):
         source_id, output_id = self.find(), checked_device(output).find()
@@ -299,7 +315,18 @@ class Filter(Input):
     def find(self):
         item_id = self.device.find()
         item = self.store.items[item_id]
-        entries = [entry for entry in item.get("filters", []) if entry["type"] == self.filter_type]
+        chain = item.get("filters", [])
+        entries = [entry for entry in chain if entry["type"] == self.filter_type]
+        if not entries and self.script.is_command:
+            titles = [filters.filter_definition(entry["type"])[0] for entry in chain]
+            entries = [
+                entry for entry, title in zip(chain, titles) if title.casefold() == str(self.filter_type).casefold()
+            ]
+            if not entries:
+                raise ScriptError(
+                    f'{item["display_name"]} has no filter named "{self.filter_type}", '
+                    f"its filters are: {', '.join(titles) or 'none'}"
+                )
         if not entries:
             title = filters.filter_definition(self.filter_type)[0]
             raise ScriptError(f"Add the filter {title} to {item['display_name']} first")
@@ -380,10 +407,20 @@ class Sound(Input):
         self.sound_id = sound_id
 
     def find(self):
-        sound_path = self.store.data["sounds"].get(self.sound_id)
-        if sound_path is None:
+        sounds = self.store.data["sounds"]
+        if self.sound_id in sounds:
+            return sounds[self.sound_id]
+        if not self.script.is_command:
             raise ScriptError("Choose this sound first")
-        return sound_path
+
+        sound_name = str(self.sound_id)
+        if Path(sound_name).is_absolute():
+            return sound_name
+        for sound_path in sounds.values():
+            if Path(sound_path).stem.casefold() == sound_name.casefold():
+                return sound_path
+        names = ", ".join(Path(sound_path).stem for sound_path in sounds.values()) or "none"
+        raise ScriptError(f'There is no sound named "{sound_name}", use a full path or one of these: {names}')
 
     def start(self, percent, outputs):
         if not outputs:
@@ -431,6 +468,7 @@ class LuaScript:
         self.script = script
         self.inputs = []
         self.is_loading = True
+        self.is_command = script.get("is_command", False)
         self.saved_values = {}
         self.interrupted_values = {}
 
@@ -499,7 +537,7 @@ class LuaScript:
                 raise ScriptError(f"script:{script_input.line}: {error}") from error
 
     def create_input(self, line, kind, *arguments):
-        if not self.is_loading:
+        if not self.is_loading and not self.is_command:
             raise ScriptError("Define inputs at the top of the script, outside functions")
         script_input = call_checked(INPUT_KINDS[kind], self, line, *arguments)
         self.inputs.append(script_input)

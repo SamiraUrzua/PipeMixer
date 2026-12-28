@@ -1,3 +1,4 @@
+import locale
 import os
 import sys
 from pathlib import Path
@@ -20,6 +21,7 @@ if arguments and not arguments[0].startswith("-"):
     sys.exit(run_command(arguments))
 
 application = QApplication(sys.argv)
+locale.setlocale(locale.LC_NUMERIC, "C")
 if show_running_instance():
     sys.exit()
 

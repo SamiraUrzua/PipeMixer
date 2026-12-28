@@ -1,4 +1,6 @@
-"""Scripts: Lua code, run by a hotkey or by hand."""
+"""Scripts: Lua code, run by a hotkey, by hand or from the terminal."""
+import uuid
+
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from script_engine import LuaScript, ScriptError
@@ -14,9 +16,12 @@ class ScriptRunner(QObject):
         self.loaded_scripts = {}
         self.runs = {}
         self.held_script_ids = set()
+        self.commands = {}
         manager.sound_finished.connect(self.continue_after_sound)
 
     def find_script(self, script_id):
+        if script_id in self.commands:
+            return self.commands[script_id]["script"]
         return next((script for script in self.manager.store.scripts if script["id"] == script_id), None)
 
     def load(self, script_id):
@@ -26,7 +31,7 @@ class ScriptRunner(QObject):
                 self.manager,
                 self.find_script(script_id),
                 lambda: script_id in self.held_script_ids,
-                lambda text: self.message.emit(script_id, text),
+                lambda text: self.show_message(script_id, text),
             )
         return lua_script
 
@@ -69,6 +74,28 @@ class ScriptRunner(QObject):
             )
         self.run(matching_scripts[0]["id"])
 
+    def run_code(self, code, on_output, on_finished):
+        """Runs code from the terminal, where inputs are found by name and can be used right away."""
+        command_id = str(uuid.uuid4())
+        self.commands[command_id] = {
+            "script": {"id": command_id, "code": f"function pressed() {code}\nend", "is_command": True},
+            "error": None,
+            "on_output": on_output,
+            "on_finished": on_finished,
+        }
+        self.start(command_id, ["pressed"])
+        return command_id
+
+    def cancel_command(self, command_id):
+        if self.commands.pop(command_id, None) is not None:
+            self.unload(command_id)
+
+    def finish_command(self, script_id):
+        command = self.commands.get(script_id)
+        if command is not None:
+            self.cancel_command(script_id)
+            command["on_finished"](command["error"])
+
     def start(self, script_id, function_names):
         if self.find_script(script_id) is None:
             return
@@ -81,6 +108,7 @@ class ScriptRunner(QObject):
                 lua_script.keep_interrupted_values()
         except ScriptError as error:
             self.report(script_id, str(error))
+            self.finish_command(script_id)
             return
 
         timer = QTimer(self)
@@ -130,6 +158,7 @@ class ScriptRunner(QObject):
         self.stop(script_id)
         if script_id not in self.held_script_ids:
             lua_script.clear_saved_values()
+        self.finish_command(script_id)
 
     def continue_after_sound(self, sound_name):
         for script_id, run in list(self.runs.items()):
@@ -137,6 +166,16 @@ class ScriptRunner(QObject):
                 run["sound_name"] = None
                 self.advance(script_id, run)
 
+    def show_message(self, script_id, text):
+        if script_id in self.commands:
+            self.commands[script_id]["on_output"](text)
+        else:
+            self.message.emit(script_id, text)
+
     def report(self, script_id, text):
+        if script_id in self.commands:
+            self.commands[script_id]["error"] = text
+            return
+
         self.message.emit(script_id, text)
         self.failed.emit(f"{self.find_script(script_id)['name']}: {text}")

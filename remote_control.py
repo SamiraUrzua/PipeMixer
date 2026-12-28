@@ -1,5 +1,7 @@
 import json
 import os
+import signal
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject, QStandardPaths
@@ -10,6 +12,14 @@ SERVER_NAME = str(
 )
 SOCKET_TIMEOUT_MILLISECONDS = 500
 REPLY_TIMEOUT_MILLISECONDS = 5000
+NO_TIMEOUT = -1
+USAGE = """Usage:
+  pipemixer run "script name"   Run a saved script
+  pipemixer lua "code"          Run Lua code, with the names of your devices as inputs
+  pipemixer lua -               Run Lua code from the standard input
+
+Example:
+  pipemixer lua 'input.device("Firefox").volume = 50'"""
 
 
 def connect_to_running_instance():
@@ -30,20 +40,29 @@ def show_running_instance():
 
 
 def run_command(arguments):
-    if len(arguments) != 2 or arguments[0] != "run":
-        return 'Usage: pipemixer run "script name"'
+    if len(arguments) != 2 or arguments[0] not in ("run", "lua"):
+        return USAGE
 
+    command, argument = arguments
+    if command == "lua" and argument == "-":
+        argument = sys.stdin.read()
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     application = QCoreApplication([])
     connection = connect_to_running_instance()
     if connection is None:
         return "PipeMixer is not running"
 
-    connection.write(f"{json.dumps({'run': arguments[1]})}\n".encode())
+    connection.write(f"{json.dumps({command: argument})}\n".encode())
     connection.waitForBytesWritten(SOCKET_TIMEOUT_MILLISECONDS)
-    while not connection.canReadLine() and connection.waitForReadyRead(REPLY_TIMEOUT_MILLISECONDS):
-        pass
-    reply = bytes(connection.readLine()).decode()
-    return json.loads(reply)["error"] if reply else "PipeMixer did not answer"
+    reply_timeout = NO_TIMEOUT if command == "lua" else REPLY_TIMEOUT_MILLISECONDS
+    while True:
+        while not connection.canReadLine():
+            if not connection.waitForReadyRead(reply_timeout):
+                return "PipeMixer did not answer"
+        reply = json.loads(bytes(connection.readLine()).decode())
+        if "error" in reply:
+            return reply["error"]
+        print(reply["output"], flush=True)
 
 
 class InstanceServer(QObject):
@@ -63,6 +82,21 @@ class InstanceServer(QObject):
         while not connection.canReadLine() and connection.waitForReadyRead(SOCKET_TIMEOUT_MILLISECONDS):
             pass
         request = json.loads(bytes(connection.readLine()).decode() or "{}")
+
+        if "lua" in request:
+            def send_reply(reply):
+                connection.write(f"{json.dumps(reply)}\n".encode())
+                connection.flush()
+
+            def finish(error_message):
+                send_reply({"error": error_message})
+                connection.disconnectFromServer()
+
+            script_runner = self.main_window.script_runner
+            connection.disconnected.connect(connection.deleteLater)
+            command_id = script_runner.run_code(request["lua"], lambda text: send_reply({"output": text}), finish)
+            connection.disconnected.connect(lambda: script_runner.cancel_command(command_id))
+            return
 
         if "run" in request:
             error_message = None
