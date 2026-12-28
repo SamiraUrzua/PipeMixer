@@ -144,9 +144,19 @@ class FiltersWindow(QWidget):
         self.filter_controller.add_filter(self.item_id, kind)
         self.reload_chain(len(self.manager.store.items[self.item_id]["filters"]) - 1)
 
+    def confirm_losing_settings(self, row, title, question):
+        """Asks only when the filter has settings that differ from the defaults."""
+        entry = self.chain[row]
+        filter_title, controls = filters.filter_definition(entry["type"])
+        default_values = {control.name: control.default for control in controls}
+        if all(value == default_values.get(control_name) for control_name, value in entry["values"].items()):
+            return True
+        message = f"{question.format(filter_title)}\n\nIts current settings will be lost."
+        return QMessageBox.question(self, title, message) == QMessageBox.StandardButton.Yes
+
     def remove_filter(self):
         row = self.filter_list.currentRow()
-        if row >= 0:
+        if row >= 0 and self.confirm_losing_settings(row, "Remove filter", "Remove {}?"):
             self.filter_controller.remove_filter(self.item_id, self.chain[row]["id"])
             self.reload_chain(row)
 
@@ -224,8 +234,9 @@ class FiltersWindow(QWidget):
         self.settings_layout.addWidget(scroll_area)
 
     def reset_filter(self, row):
-        self.filter_controller.reset_filter(self.item_id, self.chain[row]["id"])
-        self.reload_chain(row)
+        if self.confirm_losing_settings(row, "Reset defaults", "Reset {} to its defaults?"):
+            self.filter_controller.reset_filter(self.item_id, self.chain[row]["id"])
+            self.reload_chain(row)
 
     def update_meter(self):
         item = self.manager.store.items.get(self.item_id)

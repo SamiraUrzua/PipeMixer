@@ -398,10 +398,18 @@ class DeviceWidget(DraggableFrame):
     def remove(self):
         item = self.store.items[self.item_id]
         if item.get("is_virtual"):
-            answer = QMessageBox.question(
-                self, "Remove virtual mic", f"Delete the virtual mic \u201c{item['display_name']}\u201d?"
+            title = "Remove virtual mic"
+            message = (
+                f"Delete the virtual mic \u201c{item['display_name']}\u201d?\n\nApps that record from it will lose it."
             )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        else:
+            title = "Remove device"
+            message = f"Remove \u201c{item['display_name']}\u201d from PipeMixer?"
+        if self.store.has_filters(self.item_id):
+            message += "\n\nIts filters and their settings will be lost."
+        script_names = [script["name"] for script in self.store.scripts if f'"{self.item_id}"' in script["code"]]
+        if script_names:
+            message += f"\n\nThese scripts use it and will stop working: {', '.join(script_names)}."
 
-        self.pipewire_manager.remove_item(self.item_id)
+        if QMessageBox.question(self, title, message) == QMessageBox.StandardButton.Yes:
+            self.pipewire_manager.remove_item(self.item_id)
