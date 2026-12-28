@@ -14,8 +14,8 @@ QScrollArea { background: transparent; border: none; }
 /* Device cards */
 QFrame#deviceWidget {
     background: #181b23; border: 1px solid #2c3140; border-radius: 12px; padding: 0;
-    qproperty-microphone_glow_color: #a8587e;
-    qproperty-speaker_glow_color: #5c9458;
+    qproperty-microphone_glow_color: #a86270;
+    qproperty-speaker_glow_color: #2b9163;
 }
 QFrame#deviceWidget:hover { border-color: #5c6388; }
 #deviceIcon { background: #222633; border-radius: 8px; padding: 3px; }
@@ -50,8 +50,15 @@ QPushButton[role="icon"]:hover { color: #e8eaf0; }
 QPushButton[role="icon"][accessibleName="Remove"]:hover { background: #d13438; border-color: #d13438; color: #ffffff; }
 
 #connectSourcesButton { color: #a3aaff; }
-#defaultButton:checked { background: #8b93ff; border-color: #8b93ff; color: #0f1116; }
-#defaultButton:checked:hover { background: #a3aaff; border-color: #a3aaff; }
+#defaultButton[kind="microphone"] { background: #453745; border-color: #4d4050; }
+#defaultButton[kind="microphone"]:hover { background: #4d3f50; border-color: #5f536a; }
+#defaultButton[kind="microphone"]:checked { background: #e68699; border-color: #e68699; color: #0f1116; }
+#defaultButton[kind="microphone"]:checked:hover { background: #ec9dac; border-color: #ec9dac; }
+#defaultButton[kind="speaker"] { background: #274443; border-color: #2f4d4e; }
+#defaultButton[kind="speaker"]:hover { background: #2e4d4e; border-color: #416068; }
+#defaultButton[kind="speaker"]:checked { background: #3ecf8e; border-color: #3ecf8e; color: #0f1116; }
+#defaultButton[kind="speaker"]:checked:hover { background: #5ddba4; border-color: #5ddba4; }
+#defaultButton[kind]:disabled { background: #222633; border-color: #2c3140; color: #5d657a; }
 #muteButton { padding: 0; min-width: 40px; max-width: 40px; min-height: 40px; max-height: 40px; }
 #muteButton:checked { background: #d13438; border-color: #d13438; color: #ffffff; }
 #muteButton:checked:hover { background: #e0474b; border-color: #e0474b; }

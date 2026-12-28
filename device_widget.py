@@ -179,7 +179,12 @@ class DeviceWidget(DraggableFrame):
         self.level_block.setVisible(not collapsed)
         self.refresh_level(item, collapsed)
 
-        jack = ("speaker" if is_sink else "microphone") if is_default else None
+        device_kind = "speaker" if is_sink else "microphone"
+        if self.default_button.property("kind") != device_kind:
+            self.default_button.setProperty("kind", device_kind)
+            self.default_button.style().unpolish(self.default_button)
+            self.default_button.style().polish(self.default_button)
+        jack = device_kind if is_default else None
         if jack != self.jack:
             self.jack = jack
             self.update()
