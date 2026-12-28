@@ -34,7 +34,10 @@ SPA_TYPE_STRUCT = 14
 SPA_TYPE_OBJECT = 15
 SPA_TYPE_OBJECT_PROPS = 0x40002
 SPA_TYPE_OBJECT_FORMAT = 0x40003
+SPA_TYPE_OBJECT_BUFFERS = 0x40004
 PARAM_ID_ENUM_FORMAT = 3
+PARAM_ID_BUFFERS = 5
+BUFFERS_COUNT = 1
 FORMAT_MEDIA_TYPE = 1
 FORMAT_MEDIA_SUBTYPE = 2
 FORMAT_AUDIO_FORMAT = 0x10001
@@ -50,6 +53,8 @@ DIRECTION_INPUT = 0
 DIRECTION_OUTPUT = 1
 ANY_TARGET = 0xFFFFFFFF
 STREAM_FLAG_MAP_BUFFERS = 1 << 2
+STREAM_FLAG_REALTIME_PROCESS = 1 << 4
+CAPTURE_BUFFER_COUNT = 32
 
 PEAKS_PER_SECOND = 25
 PEAK_CHANNELS = 2
@@ -282,7 +287,6 @@ class NodeCapture:
         self.library = library
         self.node_id = node_id
         self.node_name = f"{METER_NAME_PREFIX}{os.getpid()}_{next(self.numbers)}"
-        self.received = bytearray()
 
         stream_properties = build_spa_dict(
             {
@@ -301,26 +305,29 @@ class NodeCapture:
         if not self.stream:
             raise RuntimeError("Could not create a meter stream")
 
-        self.events = PwStreamEvents(process=StreamProcessCallback(self.process))
-        self.hook = SpaHook()
-        library.pw_stream_add_listener(self.stream, byref(self.hook), byref(self.events), None)
-
+        buffers_property = struct.pack("=IIIIII", BUFFERS_COUNT, 0, 4, SPA_TYPE_INT, CAPTURE_BUFFER_COUNT, 0)
+        buffers_object = (
+            struct.pack("=IIII", len(buffers_property) + 8, SPA_TYPE_OBJECT, SPA_TYPE_OBJECT_BUFFERS, PARAM_ID_BUFFERS)
+            + buffers_property
+        )
         library.pw_stream_connect(
-            self.stream, DIRECTION_INPUT, ANY_TARGET, STREAM_FLAG_MAP_BUFFERS, (c_char_p * 1)(build_audio_format(SAMPLE_RATE)), 1
+            self.stream,
+            DIRECTION_INPUT,
+            ANY_TARGET,
+            STREAM_FLAG_MAP_BUFFERS | STREAM_FLAG_REALTIME_PROCESS,
+            (c_char_p * 2)(build_audio_format(SAMPLE_RATE), buffers_object),
+            2,
         )
 
-    def process(self, data):
+    def read(self):
+        received = bytearray()
         while buffer_address := self.library.pw_stream_dequeue_buffer(self.stream):
             block = ctypes.cast(buffer_address, POINTER(PwBuffer)).contents.buffer.contents.datas[0]
             if block.data and block.chunk:
                 chunk = block.chunk.contents
-                self.received += ctypes.string_at(block.data + chunk.offset, chunk.size)
+                received += ctypes.string_at(block.data + chunk.offset, chunk.size)
             self.library.pw_stream_queue_buffer(self.stream, buffer_address)
-
-    def read(self):
-        received = bytes(self.received)
-        self.received.clear()
-        return received
+        return bytes(received)
 
     def close(self):
         if self.stream:

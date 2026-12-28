@@ -13,8 +13,9 @@ RESTORE_FADE_SECONDS = 0.5
 class LevelListener:
     needs_samples = False
 
-    def __init__(self, manager):
+    def __init__(self, manager, on_level=None):
         self.manager = manager
+        self.on_level = on_level
         self.target = None
         self.tap = None
         self.level = 0
@@ -31,6 +32,8 @@ class LevelListener:
 
     def advance(self, peak, mono_samples):
         self.level = peak
+        if self.on_level is not None:
+            self.on_level()
 
 
 class PriorityController(QObject):
@@ -77,14 +80,11 @@ class PriorityController(QObject):
         for source_id in priority_source_ids:
             listener = self.listeners.get(source_id)
             if listener is None:
-                listener = self.listeners[source_id] = LevelListener(self.manager)
+                listener = self.listeners[source_id] = LevelListener(self.manager, self.advance)
             muted = self.store.sources[source_id]["muted"]
             listener.set_target(None if muted else self.manager.meter_target(source_id))
 
-        is_listening = any(listener.tap is not None for listener in self.listeners.values())
-        if is_listening and not self.advance_timer.isActive():
-            self.advanced_at = time.monotonic()
-            self.advance_timer.start()
+        self.advance()
 
     def level(self, output_id):
         source_ids = self.store.priority(output_id)["source_ids"]
@@ -97,8 +97,11 @@ class PriorityController(QObject):
 
     def advance(self):
         now = time.monotonic()
-        elapsed_seconds = now - self.advanced_at
+        is_timer_active = self.advance_timer.isActive()
+        elapsed_seconds = now - self.advanced_at if is_timer_active else ADVANCE_INTERVAL_MILLISECONDS / 1000
         self.advanced_at = now
+        is_listening = any(listener.tap is not None for listener in self.listeners.values())
+        needs_timer = False
 
         for output_id, state in self.output_states.items():
             if output_id not in self.store.outputs:
@@ -120,10 +123,12 @@ class PriorityController(QObject):
             if volume != state["volume"]:
                 state["volume"] = volume
                 self.send_volume(output_id)
+            if volume != target_volume or (lowering and not is_listening):
+                needs_timer = True
 
-        is_listening = any(listener.tap is not None for listener in self.listeners.values())
-        is_restored = all(state["volume"] == 1 and not state["lowering"] for state in self.output_states.values())
-        if not is_listening and is_restored:
+        if needs_timer and not is_timer_active:
+            self.advance_timer.start()
+        elif not needs_timer:
             self.advance_timer.stop()
 
     def send_volume(self, output_id):
