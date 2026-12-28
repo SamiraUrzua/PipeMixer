@@ -3,6 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
 
+from audio_bindings import read_pipewire_version
 from filter_tables import BUILTINS, FILTERS, PACKAGE_MANAGERS, PACKAGES, PLUGINS, SYSTEM_PACKAGES, FilterControl
 from plugin_scan import LOCAL, SCAN_ARGUMENT, find_system_libraries, plugin_folders
 from store import CONFIG_DIRECTORY, write_file
@@ -72,11 +73,8 @@ def belongs_to_package(kind, package_kind):
 
 @functools.cache
 def builtin_available(kind):
-    if not BUILTINS.get(kind, {}).get("version_dependent"):
-        return True
-    return any(BUILTINS[kind]["label"].encode() in path.read_bytes()
-               for pattern in ("lib*/spa-0.2/filter-graph", "lib*/*/spa-0.2/filter-graph")
-               for path in Path("/usr").glob(f"{pattern}/libspa-filter-graph-plugin-builtin.so"))
+    minimum_version = BUILTINS.get(kind, {}).get("minimum_version")
+    return minimum_version is None or read_pipewire_version() >= minimum_version
 
 
 def plugin_path(kind):
@@ -260,7 +258,7 @@ def write_config(item_id, source_label, item_filters, is_app):
             filter_outputs = plugin.get("stereo_outputs", plugin["ports"][1:])
         else:
             builtin = BUILTINS[kind]
-            node = {"type": "builtin", "label": builtin["label"]}
+            node = {"type": "builtin", "label": "copy" if entry["id"] == PRIORITY_GAIN_ID else builtin["label"]}
             if "config" in builtin:
                 node["config"] = builtin["config"]
             input_port, output_port = builtin.get("ports", ("In", "Out"))

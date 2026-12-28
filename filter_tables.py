@@ -24,7 +24,7 @@ PLUGINS = {
 }
 
 BUILTINS = {
-    "gain": {"label": "linear"},
+    "gain": {"label": "linear", "minimum_version": (0, 3, 84)},
     "highpass": {"label": "bq_highpass"},
     "lowpass": {"label": "bq_lowpass"},
     "bandpass": {"label": "bq_bandpass"},
@@ -32,11 +32,11 @@ BUILTINS = {
     "highshelf": {"label": "bq_highshelf"},
     "peaking": {"label": "bq_peaking"},
     "notch": {"label": "bq_notch"},
-    "noisegate": {"label": "noisegate", "version_dependent": True},
-    "delay": {"label": "delay", "config": {"max-delay": 1}},
-    "dcblock": {"label": "dcblock", "ports": ("In 1", "Out 1"), "version_dependent": True},
-    "zeroramp": {"label": "zeroramp", "version_dependent": True},
-    "clamp": {"label": "clamp"},
+    "noisegate": {"label": "noisegate", "minimum_version": (1, 5, 81)},
+    "delay": {"label": "delay", "config": {"max-delay": 1}, "minimum_version": (0, 3, 51)},
+    "dcblock": {"label": "dcblock", "ports": ("In 1", "Out 1"), "minimum_version": (1, 3, 81)},
+    "zeroramp": {"label": "zeroramp", "minimum_version": (1, 5, 81)},
+    "clamp": {"label": "clamp", "minimum_version": (0, 3, 84)},
 }
 
 PACKAGE_MANAGERS = {

@@ -233,6 +233,13 @@ class SoundInfo(Structure):
     ]
 
 
+def read_pipewire_version():
+    library = ctypes.CDLL("libpipewire-0.3.so.0")
+    library.pw_get_library_version.restype = c_char_p
+    version_text = library.pw_get_library_version().decode()
+    return tuple(int(number) for number in re.findall(r"\d+", version_text)[:3])
+
+
 def get_interface_methods(proxy, methods_type):
     interface = ctypes.cast(proxy, POINTER(SpaInterface)).contents
     methods = ctypes.cast(interface.callbacks.funcs, POINTER(methods_type)).contents
@@ -448,7 +455,6 @@ class PipewireConnection:
         self.context = self.core = self.registry = None
 
         self.library = ctypes.CDLL("libpipewire-0.3.so.0")
-        self.library.pw_get_library_version.restype = c_char_p
         self.library.pw_init.argtypes = [c_void_p, c_void_p]
         self.library.pw_loop_new.argtypes = [c_void_p]
         self.library.pw_loop_new.restype = c_void_p
@@ -474,9 +480,9 @@ class PipewireConnection:
         self.library.pw_stream_destroy.argtypes = [c_void_p]
         self.library.pw_stream_destroy.restype = None
 
-        version_text = self.library.pw_get_library_version().decode()
-        library_version = tuple(int(number) for number in re.findall(r"\d+", version_text)[:3])
-        if library_version < (0, 3, 50):
+        pipewire_version = read_pipewire_version()
+        if pipewire_version < (0, 3, 50):
+            version_text = ".".join(map(str, pipewire_version))
             raise RuntimeError(f"PipeWire {version_text} is too old, minimum is 0.3.50")
 
         self.library.pw_init(None, None)
