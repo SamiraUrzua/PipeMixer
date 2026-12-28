@@ -33,6 +33,7 @@ class Store:
             "show_peaks": True,
             "allow_volume_boost": True,
             "close_to_tray": True,
+            "websocket_control": False,
             "hide_offline_devices": False,
             "enabled_filters": [
                 "rnnoise", "deepfilter", "gain", "highpass", "lowpass", "bandpass", "lowshelf", "highshelf", "peaking",

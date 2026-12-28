@@ -18,6 +18,7 @@ from filters_manager_window import FiltersManagerWindow
 from scripts import ScriptRunner
 from scripts_window import ScriptsWindow
 from store import write_file
+from websocket_control import WebSocketControl
 from x11_window_watcher import X11WindowWatcher
 
 STATUS_MESSAGE_MILLISECONDS = 10000
@@ -63,6 +64,7 @@ class MainWindow(QMainWindow):
             ("allow_volume_boost", "Allow volume above 100%", True),
             ("hide_offline_devices", "Hide offline devices", True),
             ("close_to_tray", "Close to tray", QSystemTrayIcon.isSystemTrayAvailable()),
+            ("websocket_control", "Allow control over WebSocket", True),
         ):
             setting_action = settings_menu.addAction(label)
             setting_action.setCheckable(True)
@@ -150,6 +152,9 @@ class MainWindow(QMainWindow):
         self.refresh()
 
         self.script_runner = ScriptRunner(pipewire_manager)
+        self.websocket_control = WebSocketControl(self.script_runner)
+        self.websocket_control.failed.connect(self.report)
+        self.websocket_control.set_enabled(pipewire_manager.store.data["websocket_control"])
         self.hotkeys = hotkeys.create()
         self.hotkeys.activated.connect(self.script_runner.press)
         self.hotkeys.released.connect(self.script_runner.release)
@@ -221,6 +226,8 @@ class MainWindow(QMainWindow):
 
     def change_setting(self, setting_name, value):
         self.pipewire_manager.store.set_setting(setting_name, value)
+        if setting_name == "websocket_control":
+            self.websocket_control.set_enabled(value)
         self.pipewire_manager.refresh_ui()
 
     def change_autostart(self, enabled):
