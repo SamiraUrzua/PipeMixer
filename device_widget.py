@@ -1,15 +1,18 @@
+import re
+
 from PySide6.QtCore import Property, QEvent, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget
 
 import filters
-from card_controls import DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
+from card_controls import CheckMenu, DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
 from filters_window import FiltersWindow
 from peak_meter import PeakMeter
 from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 from priority_popup import PriorityPopup
 
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
+VOLUME_EDIT_WIDTH = 60
 
 
 def style_color(attribute_name):
@@ -35,6 +38,8 @@ class DeviceWidget(DraggableFrame):
         self.is_output = item_id in self.store.outputs
         self.shown_rows = None
         self.jack = None
+        self.volume_label = None
+        self.volume_edit = None
 
         card_layout = QVBoxLayout(self)
         card_layout.setContentsMargins(10, 8, 10, 8)
@@ -87,6 +92,15 @@ class DeviceWidget(DraggableFrame):
         self.volume_slider.sliderReleased.connect(self.refresh)
         self.volume_label = QLabel()
         self.volume_label.setObjectName("volumeLabel")
+        self.volume_label.setCursor(Qt.CursorShape.IBeamCursor)
+        self.volume_label.setToolTip("Click to type a volume")
+        self.volume_label.installEventFilter(self)
+        self.volume_edit = QLineEdit()
+        self.volume_edit.setFixedWidth(VOLUME_EDIT_WIDTH)
+        self.volume_edit.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.volume_edit.installEventFilter(self)
+        self.volume_edit.editingFinished.connect(self.finish_volume_edit)
+        self.volume_edit.hide()
         self.volume_timer = QTimer(self)
         self.volume_timer.setSingleShot(True)
         self.volume_timer.setInterval(VOLUME_SEND_INTERVAL_MILLISECONDS)
@@ -96,6 +110,7 @@ class DeviceWidget(DraggableFrame):
         self.level_grid.addWidget(self.peak_meter, 1, 0)
         self.level_grid.setRowMinimumHeight(2, 4)
         self.level_grid.addWidget(self.volume_label, 0, 1, 3, 1)
+        self.level_grid.addWidget(self.volume_edit, 0, 1, 3, 1)
         self.level_grid.addWidget(self.mute_button, 0, 2, 3, 1)
         card_layout.addWidget(self.level_block)
 
@@ -111,7 +126,7 @@ class DeviceWidget(DraggableFrame):
         if self.is_output:
             section_button = QPushButton("+ Connect")
             section_button.setObjectName("connectSourcesButton")
-            self.sources_menu = QMenu(self)
+            self.sources_menu = CheckMenu(self)
             self.sources_menu.aboutToShow.connect(self.fill_sources_menu)
             section_button.setMenu(self.sources_menu)
             self.priority_button = QPushButton("Priority")
@@ -386,11 +401,16 @@ class DeviceWidget(DraggableFrame):
 
     def eventFilter(self, watched, event):
         if watched is self.name_label and event.type() == QEvent.Type.MouseButtonDblClick:
-            self.name_edit.setText(self.store.items[self.item_id]["display_name"])
-            self.name_label.hide()
-            self.name_edit.show()
-            self.name_edit.setFocus()
-            self.name_edit.selectAll()
+            self.start_rename()
+            return True
+
+        is_left_press = event.type() == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton
+        if watched is self.volume_label and is_left_press and self.volume_label.text():
+            self.volume_edit.setText(self.volume_label.text().removesuffix("%"))
+            self.volume_label.hide()
+            self.volume_edit.show()
+            self.volume_edit.setFocus()
+            self.volume_edit.selectAll()
             return True
 
         if watched is self.name_edit and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
@@ -398,7 +418,42 @@ class DeviceWidget(DraggableFrame):
             self.name_label.show()
             return True
 
+        if watched is self.volume_edit and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+            self.volume_edit.hide()
+            self.volume_label.show()
+            return True
+
         return super().eventFilter(watched, event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        menu.addAction("Rename", self.start_rename)
+        if not self.is_output:
+            menu.addAction("Filters", self.open_filters)
+        can_set_default = self.default_button.isVisibleTo(self) and self.default_button.isEnabled()
+        if can_set_default and not self.default_button.isChecked():
+            menu.addAction("Set default", lambda: self.pipewire_manager.set_default(self.item_id))
+        menu.addSeparator()
+        menu.addAction("Remove", self.remove)
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+    def start_rename(self):
+        self.name_edit.setText(self.store.items[self.item_id]["display_name"])
+        self.name_label.hide()
+        self.name_edit.show()
+        self.name_edit.setFocus()
+        self.name_edit.selectAll()
+
+    def finish_volume_edit(self):
+        if self.volume_edit.isHidden():
+            return
+
+        volume_text = self.volume_edit.text().strip().removesuffix("%").strip().replace(",", ".")
+        self.volume_edit.hide()
+        self.volume_label.show()
+        if re.fullmatch(r"\d+(?:\.\d+)?", volume_text):
+            self.volume_slider.setValue(min(round(float(volume_text)), self.volume_slider.maximum()))
 
     def finish_rename(self):
         if self.name_edit.isHidden():

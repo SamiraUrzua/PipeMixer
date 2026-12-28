@@ -2,7 +2,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtGui import QIcon, QPainter
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QSizePolicy, QSlider, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QMenu, QPushButton, QSizePolicy, QSlider, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget
 
 DRAG_SCROLL_MARGIN = 40
 
@@ -45,6 +45,17 @@ class VolumeSlider(QSlider):
 
     def mouseDoubleClickEvent(self, event):
         self.setValue(100)
+
+
+class CheckMenu(QMenu):
+    """Stays open when an option is ticked, so several can be changed at once."""
+
+    def mouseReleaseEvent(self, event):
+        action = self.actionAt(event.position().toPoint())
+        if action is not None and action.isCheckable() and action.isEnabled():
+            action.trigger()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class MuteButton(QPushButton):

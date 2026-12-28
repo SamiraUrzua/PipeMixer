@@ -5,6 +5,7 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 
 from script_lines import read_ids, remove_ids, restore_ids
+from script_templates import SCRIPT_TEMPLATES
 
 CONFIG_DIRECTORY = Path.home() / ".config" / "pipemixer"
 STORE_PATH = CONFIG_DIRECTORY / "store.json"
@@ -93,6 +94,10 @@ class Store:
             chosen_ids = script.pop("chosen_ids", {})
             script.update(name=script_path.stem, code=restore_ids(code, chosen_ids), release_waits=release_waits)
             self.scripts.append(script)
+
+        if not SCRIPTS_DIRECTORY.exists():
+            for template_name, template_code in SCRIPT_TEMPLATES.items():
+                self.add_script(template_name, template_code)
         self.save_later()
 
     @property

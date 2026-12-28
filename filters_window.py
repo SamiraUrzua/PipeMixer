@@ -181,6 +181,7 @@ class FiltersWindow(QWidget):
             (QKeySequence.StandardKey.Copy, self.copy_filters),
             (QKeySequence.StandardKey.Paste, self.paste_filters),
             (Qt.Key.Key_F2, self.rename_filter),
+            (Qt.Key.Key_Delete, self.remove_filter),
         ):
             shortcut = QShortcut(QKeySequence(standard_key), self.filter_list)
             shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)

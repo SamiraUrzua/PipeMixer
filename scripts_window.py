@@ -132,6 +132,9 @@ class ScriptsWindow(QWidget):
         right_column = QVBoxLayout(editor_pane)
 
         self.script_list = QListWidget()
+        delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.script_list)
+        delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete_shortcut.activated.connect(self.delete_script)
         scripts_layout.addWidget(self.script_list, 1)
         for text, handler in (
             ("New script", self.add_script),
@@ -210,8 +213,8 @@ class ScriptsWindow(QWidget):
         right_column.addWidget(self.script_editor, 1)
         right_column.addLayout(run_row)
 
-        for script in self.store.scripts:
-            self.script_list.addItem(script["name"])
+        self.script_list.addItems([script["name"] for script in self.store.scripts])
+        self.show_script_labels()
         self.script_list.setCurrentRow(0)
         self.script_list.currentRowChanged.connect(self.show_script)
         self.show_script()
@@ -229,6 +232,11 @@ class ScriptsWindow(QWidget):
     def current_script(self):
         row = self.script_list.currentRow()
         return self.store.scripts[row] if 0 <= row < len(self.store.scripts) else None
+
+    def show_script_labels(self):
+        for row, script in enumerate(self.store.scripts):
+            hotkey_note = f"  ({script['hotkey']})" if script["hotkey"] else ""
+            self.script_list.item(row).setText(f"{script['name']}{hotkey_note}")
 
     def add_script(self):
         self.script_editor.save()
@@ -371,7 +379,7 @@ class ScriptsWindow(QWidget):
         except OSError as error:
             self.show_message(f"Could not rename the script: {error}")
         self.name_edit.setText(script["name"])
-        self.script_list.currentItem().setText(script["name"])
+        self.show_script_labels()
 
     def set_hotkey(self, hotkey, key_code):
         script = self.current_script()
@@ -382,6 +390,7 @@ class ScriptsWindow(QWidget):
             if key_code and other_script is not script and other_script["hotkey_code"] == key_code
         ]
         self.store.update_script(script["id"], hotkey=hotkey, hotkey_code=key_code)
+        self.show_script_labels()
         if previous_owners:
             self.show_message(f"{hotkey} was removed from \u201c{', '.join(previous_owners)}\u201d")
         self.hotkey_edit.setText(hotkey)
