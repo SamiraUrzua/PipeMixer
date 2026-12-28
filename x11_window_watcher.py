@@ -9,6 +9,7 @@ from Xlib.error import XError
 ALL_DESKTOPS = 0xFFFFFFFF
 FULLY_OPAQUE = 0xFFFFFFFF
 UPDATE_DELAY_MILLISECONDS = 100
+MONITOR_WORKSPACE_WINDOW_MANAGERS = ("i3", "bspwm", "awesome", "qtile", "LG3D")
 WATCHED_PROPERTY_NAMES = (
     "_NET_CLIENT_LIST_STACKING",
     "_NET_CURRENT_DESKTOP",
@@ -60,6 +61,16 @@ class X11WindowWatcher(QObject):
         region = QRegion()
         own_origin = None
 
+        window_manager_name = ""
+        manager_window_ids = self.read_property(self.root_window, "_NET_SUPPORTING_WM_CHECK")
+        if manager_window_ids:
+            manager_window = self.display.create_resource_object("window", manager_window_ids[0])
+            try:
+                window_manager_name = bytes(self.read_property(manager_window, "_NET_WM_NAME")).decode(errors="replace")
+            except XError:
+                pass
+        has_monitor_workspaces = window_manager_name in MONITOR_WORKSPACE_WINDOW_MANAGERS
+
         for window_id in self.read_property(self.root_window, "_NET_CLIENT_LIST_STACKING"):
             window = self.display.create_resource_object("window", window_id)
             try:
@@ -67,10 +78,14 @@ class X11WindowWatcher(QObject):
                 if own_origin is None and window_id != own_window_id:
                     continue
 
-                window_desktop = self.read_property(window, "_NET_WM_DESKTOP")
-                on_screen = hidden_state not in self.read_property(window, "_NET_WM_STATE") and (
-                    not window_desktop or window_desktop[0] == ALL_DESKTOPS or window_desktop == current_desktop
-                )
+                if has_monitor_workspaces:
+                    on_shown_desktop = window.get_attributes().map_state == X.IsViewable
+                else:
+                    window_desktop = self.read_property(window, "_NET_WM_DESKTOP")
+                    on_shown_desktop = (
+                        not window_desktop or window_desktop[0] == ALL_DESKTOPS or window_desktop == current_desktop
+                    )
+                on_screen = on_shown_desktop and hidden_state not in self.read_property(window, "_NET_WM_STATE")
                 if window_id == own_window_id:
                     if not on_screen:
                         region = None
