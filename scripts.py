@@ -127,6 +127,8 @@ class ScriptRunner(QObject):
         if run is not None:
             run["timer"].stop()
             run["timer"].deleteLater()
+        if script_id in self.loaded_scripts:
+            self.loaded_scripts[script_id].stop_listening()
 
     def advance(self, script_id, run):
         if self.runs.get(script_id) is not run:

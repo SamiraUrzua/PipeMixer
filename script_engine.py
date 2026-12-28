@@ -7,11 +7,14 @@ from typing import NamedTuple
 from lupa.lua54 import LuaRuntime, lua_type
 
 import filters
+from peak_meter import MINIMUM_DECIBELS
 from pipewire_manager import MAXIMUM_VOLUME_PERCENT
+from priority import LevelListener
 
 INSTRUCTION_LIMIT = 10_000_000
 MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 HELD_CHECK_SECONDS = 0.01
+LEVEL_START_SECONDS = 0.4
 MAXIMUM_SECONDS = 3600
 DEFAULT_DEVICES = {
     "default_sink": ("Default speakers", "output"),
@@ -55,6 +58,9 @@ function(host, instruction_limit, held_check_seconds)
         __index = function(object, name)
             name = tostring(name)
             if not call(host.is_method, host_inputs[object], name) then
+                if name == "level" then
+                    call(host.listen, host_inputs[object])
+                end
                 return (call(host.read, host_inputs[object], name))
             end
             return function(target, ...)
@@ -200,7 +206,7 @@ class Input:
 class Device(Input):
     script_names = (
         "volume", "muted", "online", "is_default", "make_default", "is_connected", "set_connected",
-        "playing", "play", "pause", "toggle_playback",
+        "level", "playing", "play", "pause", "toggle_playback",
     )
 
     def __init__(self, script, line, device_id=""):
@@ -262,6 +268,23 @@ class Device(Input):
     @muted.setter
     def muted(self, muted):
         self.manager.set_mute(self.find(), checked_switch(muted))
+
+    def listen(self):
+        """Follows the sound of the device until the script ends, and tells how long to wait for the level."""
+        item_id = self.find()
+        listener = self.script.level_listeners.get(item_id)
+        if listener is None:
+            listener = self.script.level_listeners[item_id] = LevelListener(self.manager)
+        target = None if self.store.items[item_id]["muted"] else self.manager.meter_target(item_id)
+        is_new_target = target != listener.target
+        listener.set_target(target)
+        return LEVEL_START_SECONDS if is_new_target else HELD_CHECK_SECONDS
+
+    @property
+    def level(self):
+        listener = self.script.level_listeners.get(self.find())
+        peak = listener.level if listener else 0
+        return round(max(20 * math.log10(max(peak, 0.000001)), float(MINIMUM_DECIBELS)), 1)
 
     @property
     def online(self):
@@ -471,6 +494,7 @@ class LuaScript:
         self.is_command = script.get("is_command", False)
         self.saved_values = {}
         self.interrupted_values = {}
+        self.level_listeners = {}
 
         def guard(function):
             def call(*arguments):
@@ -494,6 +518,7 @@ class LuaScript:
         host = self.lua.table_from({
             "create_input": guard(self.create_input),
             "is_method": guard(self.is_method),
+            "listen": guard(self.listen),
             "read": guard(self.read),
             "write": guard(self.write),
             "call_method": guard(self.call_method),
@@ -521,6 +546,11 @@ class LuaScript:
         is_empty = re.search(rf"function\s+{name}\s*\(\s*\)\s*end\b", self.script["code"])
         return self.defines_function(name) and not is_empty
 
+    def stop_listening(self):
+        for listener in self.level_listeners.values():
+            listener.set_target(None)
+        self.level_listeners.clear()
+
     def keep_interrupted_values(self):
         self.interrupted_values = {**self.saved_values, **self.interrupted_values}
         self.saved_values = {}
@@ -545,6 +575,9 @@ class LuaScript:
 
     def is_method(self, script_input, name):
         return name in script_input.script_names and callable(getattr(type(script_input), name))
+
+    def listen(self, script_input):
+        return Pause("wait", script_input.listen()) if isinstance(script_input, Device) else None
 
     def read(self, script_input, name):
         if name not in script_input.script_names:

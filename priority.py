@@ -10,7 +10,7 @@ LOWER_FADE_SECONDS = 0.1
 RESTORE_FADE_SECONDS = 0.5
 
 
-class PriorityListener:
+class LevelListener:
     needs_samples = False
 
     def __init__(self, manager):
@@ -77,7 +77,7 @@ class PriorityController(QObject):
         for source_id in priority_source_ids:
             listener = self.listeners.get(source_id)
             if listener is None:
-                listener = self.listeners[source_id] = PriorityListener(self.manager)
+                listener = self.listeners[source_id] = LevelListener(self.manager)
             muted = self.store.sources[source_id]["muted"]
             listener.set_target(None if muted else self.manager.meter_target(source_id))
 

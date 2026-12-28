@@ -50,6 +50,7 @@ FIELDS = {
     "control": Field("Setting", TEXT_PATTERN, is_editable=False),
     "setting_value": number_field("Value"),
     "percent": number_field("Volume (%)", "100"),
+    "decibels": number_field("Level (dB)", "-30"),
     "seconds": number_field("Seconds", "5"),
     "count": number_field("Times", "3"),
     "number": number_field("Number", "0"),
@@ -140,6 +141,8 @@ LINE_KINDS = {
     "if": ("if", {
         "volume_above": Variant("Volume is above", "if {device}.volume > {percent} then"),
         "volume_below": Variant("Volume is below", "if {device}.volume < {percent} then"),
+        "level_above": Variant("Is louder than", "if {device}.level > {decibels} then"),
+        "level_below": Variant("Is quieter than", "if {device}.level < {decibels} then"),
         "muted": Variant("Is muted", "if {device}.muted then"),
         "unmuted": Variant("Is not muted", "if not {device}.muted then"),
         "online": Variant("Is online", "if {device}.online then"),
