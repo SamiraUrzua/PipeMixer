@@ -123,10 +123,17 @@ class DeviceWidget(DraggableFrame):
             section_button = QPushButton("Filters")
             section_button.setObjectName("filtersButton")
             section_button.clicked.connect(self.open_filters)
+            self.toggle_all_button = QPushButton()
+            self.toggle_all_button.setProperty("role", "card")
+            self.toggle_all_button.clicked.connect(
+                lambda: self.pipewire_manager.filter_controller.toggle_all_filters(self.item_id)
+            )
         section_button.setProperty("role", "card")
         self.section_button = section_button
 
         section_row.addWidget(self.section_toggle)
+        if not self.is_output:
+            section_row.addWidget(self.toggle_all_button)
         section_row.addStretch()
         if self.is_output:
             section_row.addWidget(self.priority_button)
@@ -228,6 +235,8 @@ class DeviceWidget(DraggableFrame):
             self.offline_filters_button.setVisible(collapsed)
             highlighted_buttons = [self.section_button, self.offline_filters_button]
             is_active = self.store.has_active_filters(self.item_id)
+            self.toggle_all_button.setText("Turn all off" if is_active else "Turn all on")
+            self.toggle_all_button.setVisible(bool(rows) and not collapsed)
 
         for highlighted_button in highlighted_buttons:
             if highlighted_button.property("active") != is_active:

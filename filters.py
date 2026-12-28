@@ -1,4 +1,4 @@
-import copy, functools, hashlib, io, json, platform, queue, shutil, subprocess, sys, threading, time, uuid
+import copy, functools, hashlib, io, json, platform, queue, re, shutil, subprocess, sys, threading, time, uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -107,6 +107,74 @@ def display_format(kind, control):
     else:
         decimals = 0
     return scale, decimals
+
+
+def number_text(number):
+    return f"{number:.7f}".rstrip("0").rstrip(".")
+
+
+def filters_to_text(chain):
+    blocks = []
+    for entry in chain:
+        if entry["type"] not in FILTERS:
+            continue
+        title, controls = FILTERS[entry["type"]]
+        lines = [title if entry["enabled"] else f"{title} [off]"]
+        for control in controls:
+            scale, _ = display_format(entry["type"], control)
+            value = entry["values"].get(control.name, control.default)
+            lines.append(f"{control.label}: {number_text(value * scale)}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+def filters_from_text(text, untitled_kind=None):
+    """Reads what filters_to_text writes, and also returns the lines that it could not use.
+
+    Settings without a filter name above them belong to a filter of the untitled kind."""
+    kinds_by_title = {
+        title.casefold(): kind
+        for kind, (title, _) in list(FILTERS.items())
+        if is_installed(kind) and builtin_available(kind)
+    }
+    entries = []
+    ignored_lines = []
+    controls_by_label = {}
+    if untitled_kind is not None:
+        title, controls = FILTERS[untitled_kind]
+        kinds_by_title[title.casefold()] = untitled_kind
+        controls_by_label = {control.label.strip().casefold(): control for control in controls}
+        entries.append({"id": str(uuid.uuid4()), "type": untitled_kind, "enabled": True, "values": {}})
+    for line in text.replace("**", "").replace("\u2212", "-").splitlines():
+        line = re.sub(r"^[\s*#`>\u2022-]+|[\s*`]+$", "", line)
+        if not line:
+            continue
+
+        kind = kinds_by_title.get(line.removesuffix("[off]").strip().casefold())
+        if kind is not None:
+            controls = FILTERS[kind][1]
+            controls_by_label = {control.label.strip().casefold(): control for control in controls}
+            entries.append({
+                "id": str(uuid.uuid4()),
+                "type": kind,
+                "enabled": not line.endswith("[off]"),
+                "values": {},
+            })
+            continue
+
+        label, _, value_text = line.rpartition(":")
+        control = controls_by_label.get(label.strip().casefold())
+        number_match = re.fullmatch(r"\s*([-+]?\d+(?:\.\d+)?)\s*[A-Za-z%]*", value_text)
+        if control is None or number_match is None:
+            ignored_lines.append(line)
+            if control is None and number_match is None:
+                controls_by_label = {}
+            continue
+
+        scale, _ = display_format(entries[-1]["type"], control)
+        value = round(float(number_match[1]) / scale, 7)
+        entries[-1]["values"][control.name] = min(max(value, control.minimum), control.maximum)
+    return entries, ignored_lines
 
 
 def download_plugin(kind):
@@ -295,15 +363,37 @@ class FilterController(QObject):
         entry = {"id": str(uuid.uuid4()), "type": kind, "enabled": True, "values": values}
         self.set_filters(item_id, [*self.store.items[item_id].get("filters", []), entry])
 
-    def remove_filter(self, item_id, filter_id):
+    def insert_filters(self, item_id, position, entries):
+        for entry in entries:
+            default_values = {control.name: control.default for control in FILTERS[entry["type"]][1]}
+            entry["values"] = {**default_values, **entry["values"]}
         chain = self.store.items[item_id]["filters"]
-        self.set_filters(item_id, [entry for entry in chain if entry["id"] != filter_id])
+        self.set_filters(item_id, [*chain[:position], *entries, *chain[position:]])
+
+    def remove_filters(self, item_id, filter_ids):
+        chain = self.store.items[item_id]["filters"]
+        self.set_filters(item_id, [entry for entry in chain if entry["id"] not in filter_ids])
 
     def set_filter_enabled(self, item_id, filter_id, enabled):
         chain = self.store.items[item_id]["filters"]
         self.set_filters(
             item_id, [dict(entry, enabled=enabled) if entry["id"] == filter_id else dict(entry) for entry in chain]
         )
+
+    def toggle_all_filters(self, item_id):
+        item = self.store.items[item_id]
+        chain = item["filters"]
+        active_filter_ids = [entry["id"] for entry in chain if entry["enabled"]]
+        if active_filter_ids:
+            item["paused_filter_ids"] = active_filter_ids
+            wanted_filter_ids = []
+        else:
+            available_filter_ids = [entry["id"] for entry in chain if is_installed(entry["type"])]
+            paused_filter_ids = item.pop("paused_filter_ids", [])
+            wanted_filter_ids = [
+                filter_id for filter_id in available_filter_ids if filter_id in paused_filter_ids
+            ] or available_filter_ids
+        self.set_filters(item_id, [dict(entry, enabled=entry["id"] in wanted_filter_ids) for entry in chain])
 
     def reset_filter(self, item_id, filter_id):
         chain = [dict(entry) for entry in self.store.items[item_id]["filters"]]
@@ -332,9 +422,10 @@ class FilterController(QObject):
                 active_ramp = self.ramps.get((item_id, entry["id"], None))
                 start_level = active_ramp["value"] if active_ramp else float(previous_entry["enabled"])
                 self.ramp_filter(item_id, entry["id"], None, start_level, float(entry["enabled"]), SWITCH_FADE_SECONDS)
-            for control, value in list(entry["values"].items()):
-                if value != previous_entry["values"].get(control):
-                    self.set_filter_value(item_id, row, control, value)
+            for control in filter_definition(entry["type"])[1]:
+                value = entry["values"].get(control.name, control.default)
+                if value != previous_entry["values"].get(control.name, control.default):
+                    self.set_filter_value(item_id, row, control.name, value)
 
     def service_chain(self, item_id):
         if self.store.has_priority(item_id):
