@@ -369,7 +369,13 @@ class ScriptsWindow(QWidget):
         script = self.current_script()
         if not script:
             return
+        previous_owners = [
+            other_script["name"] for other_script in self.store.scripts
+            if key_code and other_script is not script and other_script["hotkey_code"] == key_code
+        ]
         self.store.update_script(script["id"], hotkey=hotkey, hotkey_code=key_code)
+        if previous_owners:
+            self.show_message(f"{hotkey} was removed from \u201c{', '.join(previous_owners)}\u201d")
         self.hotkey_edit.setText(hotkey)
         if not self.hotkey_edit.recording:
             self.bind_hotkeys(False)
