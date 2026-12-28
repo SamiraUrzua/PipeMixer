@@ -3,6 +3,13 @@ import os
 import sys
 from pathlib import Path
 
+from plugin_scan import SCAN_ARGUMENT, print_plugins
+
+if sys.argv[1:] == [SCAN_ARGUMENT]:
+    print_plugins()
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
