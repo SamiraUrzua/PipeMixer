@@ -72,6 +72,7 @@ class Store:
             "simple_scripts": True,
             "sounds": {},
             "window_size": None,
+            "window_maximized": False,
             "filters_window_size": None,
             "filters_meter_height": None,
             "show_peaks": True,
@@ -172,6 +173,8 @@ class Store:
         }
         if section == "outputs":
             item.update(is_virtual=is_virtual, sources={}, sources_open=True)
+            if is_virtual:
+                item["saved_volume"] = 1
         else:
             item["is_app"] = is_app
         self.data[section][item_id] = item
@@ -195,8 +198,12 @@ class Store:
         self.items[item_id]["display_name"] = display_name
         self.save_later()
 
-    def set_volume_state(self, item_id, volume, muted):
-        self.items[item_id].update(volume=volume, muted=muted)
+    def set_volume_state(self, item_id, volume, muted, was_chosen=False):
+        item = self.items[item_id]
+        item.update(volume=volume, muted=muted)
+        if item.get("is_virtual") and (volume or was_chosen) and item.get("saved_volume") != volume:
+            item["saved_volume"] = volume
+            self.save_later()
 
     def set_filters(self, item_id, chain):
         item = self.items[item_id]

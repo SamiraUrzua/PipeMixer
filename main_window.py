@@ -3,7 +3,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
 from PySide6.QtGui import QGuiApplication, QIcon, QRegion
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 from Xlib import X
@@ -22,6 +22,8 @@ from websocket_control import WebSocketControl
 from x11_window_watcher import X11WindowWatcher
 
 STATUS_MESSAGE_MILLISECONDS = 10000
+DEFAULT_WINDOW_SIZE = (1100, 760)
+MAXIMUM_SCREEN_PART = 0.9
 STARTUP_ARGUMENT = "--startup"
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "pipemixer.desktop"
 
@@ -145,8 +147,10 @@ class MainWindow(QMainWindow):
             self.column_layouts[column_name] = cards_container.cards_layout
             columns_layout.addLayout(column_layout, 1)
 
-        if pipewire_manager.store.data["window_size"]:
-            self.resize(*pipewire_manager.store.data["window_size"])
+        window_size = QSize(*(pipewire_manager.store.data["window_size"] or DEFAULT_WINDOW_SIZE))
+        self.resize(window_size.boundedTo(self.screen().availableGeometry().size() * MAXIMUM_SCREEN_PART))
+        if pipewire_manager.store.data["window_maximized"]:
+            self.setWindowState(Qt.WindowState.WindowMaximized)
 
         pipewire_manager.changed.connect(self.refresh)
         self.refresh()
@@ -257,8 +261,13 @@ class MainWindow(QMainWindow):
     def bring_to_front(self):
         self.show_window(self)
 
+    def remember_window_size(self):
+        self.pipewire_manager.store.set_setting("window_maximized", self.isMaximized())
+        if not self.isMaximized():
+            self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
+
     def quit_application(self):
-        self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
+        self.remember_window_size()
         QApplication.exit()
 
     def pause_unseen_meters(self):
@@ -346,7 +355,7 @@ class MainWindow(QMainWindow):
         return False, 0
 
     def closeEvent(self, event):
-        self.pipewire_manager.store.set_setting("window_size", [self.width(), self.height()])
+        self.remember_window_size()
         for window in (FiltersWindow.current, self.filters_manager_window, self.scripts_window):
             if window is not None and window.isVisible():
                 window.close()
