@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 
 from PySide6.QtCore import Property, QEvent, QPoint, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen
@@ -13,6 +14,15 @@ from priority_popup import PriorityPopup
 
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 VOLUME_EDIT_WIDTH = 60
+
+
+def load_icon(icon_name, icon_size):
+    pixmap = QIcon.fromTheme(icon_name).pixmap(icon_size, icon_size)
+    for bundled_name in (icon_name, "application-x-executable"):
+        bundled_path = Path(__file__).with_name("icons") / f"{bundled_name}.svg"
+        if pixmap.isNull() and bundled_path.exists():
+            pixmap = QIcon(str(bundled_path)).pixmap(icon_size, icon_size)
+    return pixmap
 
 
 def style_color(attribute_name):
@@ -187,7 +197,7 @@ class DeviceWidget(DraggableFrame):
         self.default_button.setToolTip(f"Default {'output' if is_sink else 'input'} device")
 
         icon_size = self.style().pixelMetric(QStyle.PixelMetric.PM_LargeIconSize)
-        self.icon_label.setPixmap(QIcon.fromTheme(item["icon"]).pixmap(icon_size, icon_size))
+        self.icon_label.setPixmap(load_icon(item["icon"], icon_size))
         status = " (offline)" if offline else " (unplugged)" if unplugged else " (inactive)" if inactive else ""
         self.name_label.setText(f"{item['display_name']}{status}")
 
@@ -290,7 +300,7 @@ class DeviceWidget(DraggableFrame):
             if icon_name is not None:
                 row_icon = QLabel()
                 row_icon.setObjectName("connectedSourceIcon")
-                row_icon.setPixmap(QIcon.fromTheme(icon_name).pixmap(row_icon_size, row_icon_size))
+                row_icon.setPixmap(load_icon(icon_name, row_icon_size))
                 row_layout.addWidget(row_icon)
             row_name = ElidedLabel(f"{display_name} (offline)" if row_offline else display_name)
             row_name.setProperty("offline", row_offline)

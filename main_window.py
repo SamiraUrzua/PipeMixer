@@ -66,9 +66,9 @@ class MainWindow(QMainWindow):
             ("close_to_tray", "Close to tray", QSystemTrayIcon.isSystemTrayAvailable()),
             ("websocket_control", "Allow control over WebSocket", True),
         ):
-            setting_action = settings_menu.addAction(label)
+            setting_action = settings_menu.addAction(label if available else f"{label} (not available here)")
             setting_action.setCheckable(True)
-            setting_action.setChecked(pipewire_manager.store.data[setting_name])
+            setting_action.setChecked(available and pipewire_manager.store.data[setting_name])
             setting_action.setEnabled(available)
             setting_action.toggled.connect(
                 lambda checked, setting_name=setting_name: self.change_setting(setting_name, checked)
