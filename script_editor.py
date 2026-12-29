@@ -14,6 +14,7 @@ from script_lines import (FIELDS, INDENT, KEYWORDS, LINE_KINDS, RESERVED_NAMES, 
 
 SAVE_DELAY_MILLISECONDS = 500
 DEFINITION_BOX_PADDING = 40
+LINE_DIALOG_FIELD_WIDTH = 400
 TAB_WIDTH_CHARACTERS = 4
 DEFAULT_FONT_SIZE = 13
 MINIMUM_FONT_SIZE = 8
@@ -77,15 +78,16 @@ class LineDialog(QDialog):
         self.fields = {}
         self.fields_widget = None
         self.setWindowTitle("Add line")
-        self.setMinimumWidth(420)
 
         self.kind_box, self.mode_box = QComboBox(), QComboBox()
+        self.kind_box.setMinimumWidth(LINE_DIALOG_FIELD_WIDTH)
         for kind, (label, _) in LINE_KINDS.items():
             self.kind_box.addItem(label, kind)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         self.dialog_layout = QVBoxLayout(self)
+        self.dialog_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)
         for widget in (self.kind_box, self.mode_box, self.buttons):
             self.dialog_layout.addWidget(widget)
         self.kind_box.currentIndexChanged.connect(self.fill_modes)
@@ -111,6 +113,7 @@ class LineDialog(QDialog):
         self.fields_widget = QWidget()
         form = QFormLayout(self.fields_widget)
         form.setContentsMargins(0, 0, 0, 0)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         placeholders = self.variant().placeholders
         for placeholder, field in FIELDS.items():
             if field.label and placeholder in placeholders:
@@ -124,9 +127,9 @@ class LineDialog(QDialog):
             sound_button.setAutoDefault(False)
             sound_button.clicked.connect(self.add_sound)
             form.addRow("", sound_button)
-        self.dialog_layout.insertWidget(2, self.fields_widget)
         self.refresh_fields()
-        self.adjustSize()
+        self.dialog_layout.insertWidget(2, self.fields_widget)
+        self.fields_widget.show()
 
     def refresh_fields(self):
         for placeholder, field_box in self.fields.items():
@@ -410,7 +413,7 @@ class ScriptEditor(QPlainTextEdit):
         if self.script is None:
             return
         code_lines = self.code_lines()
-        dialog = LineDialog(self.manager, read_definitions(code_lines), self)
+        dialog = LineDialog(self.manager, read_definitions(code_lines), self.window())
         if not dialog.exec():
             return
 
@@ -486,7 +489,7 @@ class ScriptEditor(QPlainTextEdit):
         if choice_row < len(choices):
             choice = choices[choice_row]
         else:
-            sound_path = choose_sound(self)
+            sound_path = choose_sound(self.window())
             if not sound_path:
                 self.shown_definitions = None
                 self.update_definition_boxes()
