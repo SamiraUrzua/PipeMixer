@@ -132,9 +132,11 @@ class PriorityController(QObject):
             self.advance_timer.stop()
 
     def send_volume(self, output_id):
-        gain = self.output_states[output_id]["volume"] ** 3
+        half_gain = self.output_states[output_id]["volume"] ** 3 / 2
+        switch_name = f"f{filters.PRIORITY_GAIN_ID}_switch"
+        controls = {f"{switch_name}:Gain 1": half_gain, f"{switch_name}:Gain 2": half_gain}
         for node_id in self.manager.nodes_named(filters.capture_name(output_id)):
-            self.manager.pipewire.set_filter_controls(node_id, {f"f{filters.PRIORITY_GAIN_ID}_switch:Gain 1": gain})
+            self.manager.pipewire.set_filter_controls(node_id, controls)
 
     def handle_node_added(self, node_name):
         for output_id in self.output_states:
