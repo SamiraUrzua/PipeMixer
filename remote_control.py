@@ -2,6 +2,7 @@ import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject, QStandardPaths
@@ -79,9 +80,18 @@ class InstanceServer(QObject):
 
     def handle_request(self):
         connection = self.server.nextPendingConnection()
-        while not connection.canReadLine() and connection.waitForReadyRead(SOCKET_TIMEOUT_MILLISECONDS):
-            pass
-        request = json.loads(bytes(connection.readLine()).decode() or "{}")
+        deadline = time.monotonic() + SOCKET_TIMEOUT_MILLISECONDS / 1000
+        while not connection.canReadLine() and time.monotonic() < deadline:
+            if not connection.waitForReadyRead(SOCKET_TIMEOUT_MILLISECONDS):
+                break
+        try:
+            request = json.loads(bytes(connection.readLine()).decode() or "{}")
+        except ValueError:
+            request = None
+        if not isinstance(request, dict):
+            connection.abort()
+            connection.deleteLater()
+            return
 
         if "lua" in request:
             def send_reply(reply):

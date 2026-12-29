@@ -66,7 +66,7 @@ SWH_TITLES = {
     "gate": "Noise gate: mono",
     "se4": "Expander: stereo (SE4)",
     "transient": "Transient shaper",
-    "amp": "Volume: amplifier",
+    "amp": "Gain",
     "mbeq": "EQ: 15 bands",
     "singlePara": "EQ: parametric, 1 band",
     "triplePara": "EQ: parametric, 3 bands and shelves",

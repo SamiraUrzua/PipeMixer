@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+import time
 import uuid
 from pathlib import Path
 
@@ -10,6 +13,7 @@ from script_templates import SCRIPT_TEMPLATES
 CONFIG_DIRECTORY = Path.home() / ".config" / "pipemixer"
 STORE_PATH = CONFIG_DIRECTORY / "store.json"
 SCRIPTS_DIRECTORY = CONFIG_DIRECTORY / "scripts"
+BACKUP_DIRECTORY = CONFIG_DIRECTORY / "backup"
 SCRIPT_FILE_SUFFIX = ".lua"
 SCRIPT_FILE_NAME_LIMIT_BYTES = 200
 RELEASE_WAITS_LINE = "release_waits = true\n"
@@ -23,8 +27,23 @@ NEW_SCRIPT_CODE = "function pressed()\nend\n\nfunction released()\nend\n"
 def write_file(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    temporary_path.write_bytes(content if isinstance(content, bytes) else content.encode())
+    with temporary_path.open("wb") as temporary_file:
+        temporary_file.write(content if isinstance(content, bytes) else content.encode())
+        temporary_file.flush()
+        os.fsync(temporary_file.fileno())
     temporary_path.replace(path)
+
+
+def replace_failed_settings():
+    """Keeps a copy of the settings that PipeMixer could not open with, and puts the backup in their place."""
+    failed_settings = STORE_PATH.read_bytes()
+    copy_path = STORE_PATH.with_name(f"store-damaged-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.json")
+    STORE_PATH.replace(copy_path)
+    backup_path = BACKUP_DIRECTORY / STORE_PATH.name
+    if backup_path.exists() and backup_path.read_bytes() != failed_settings:
+        write_file(STORE_PATH, backup_path.read_bytes())
+        return f"Your settings were damaged, so the last ones that worked were restored. The damaged ones are in {copy_path}"
+    return f"Your settings were damaged, so PipeMixer started over. The damaged ones are in {copy_path}"
 
 
 def script_file_path(name):
@@ -265,6 +284,19 @@ class Store:
             elif new_hotkey_code and script["hotkey_code"] == new_hotkey_code:
                 script.update(hotkey="", hotkey_code=None)  # the newest assignment wins
         self.save_later()
+
+    def back_up(self):
+        """Copies the settings and scripts on the disk, called once PipeMixer has opened with them."""
+        if not STORE_PATH.exists():
+            return
+        new_backup_directory = BACKUP_DIRECTORY.with_name("backup.new")
+        shutil.rmtree(new_backup_directory, ignore_errors=True)
+        write_file(new_backup_directory / STORE_PATH.name, STORE_PATH.read_bytes())
+        for script in self.scripts:
+            script_path = script_file_path(script["name"])
+            write_file(new_backup_directory / SCRIPTS_DIRECTORY.name / script_path.name, script_path.read_bytes())
+        shutil.rmtree(BACKUP_DIRECTORY, ignore_errors=True)
+        new_backup_directory.rename(BACKUP_DIRECTORY)
 
     def save_later(self):
         self.save_timer.start()

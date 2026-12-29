@@ -463,7 +463,7 @@ class DeviceWidget(DraggableFrame):
         self.volume_edit.hide()
         self.volume_label.show()
         if re.fullmatch(r"\d+(?:\.\d+)?", volume_text):
-            self.volume_slider.setValue(min(round(float(volume_text)), self.volume_slider.maximum()))
+            self.volume_slider.setValue(round(min(float(volume_text), self.volume_slider.maximum())))
 
     def finish_rename(self):
         if self.name_edit.isHidden():

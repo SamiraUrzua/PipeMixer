@@ -250,7 +250,7 @@ def read_spa_dict(dict_pointer):
     properties = {}
     for index in range(dict_pointer.contents.item_count):
         item = dict_pointer.contents.items[index]
-        properties[item.key.decode()] = item.value.decode() if item.value else ""
+        properties[item.key.decode(errors="replace")] = item.value.decode(errors="replace") if item.value else ""
     return properties
 
 
