@@ -15,6 +15,7 @@ from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
+from application_entry import APPLICATION_ID, is_application_entry_installed
 from remote_control import SERVER_NAME, InstanceServer, run_command, show_running_instance
 
 TRAY_WAIT_MILLISECONDS = 10000
@@ -31,6 +32,8 @@ arguments = sys.argv[1:]
 if arguments and not arguments[0].startswith("-"):
     sys.exit(run_command(arguments))
 
+if is_application_entry_installed():
+    QApplication.setDesktopFileName(APPLICATION_ID)
 application = QApplication(sys.argv)
 locale.setlocale(locale.LC_NUMERIC, "C")
 if show_running_instance():

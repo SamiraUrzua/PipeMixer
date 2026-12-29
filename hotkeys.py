@@ -2,12 +2,15 @@
 import os
 import struct
 import threading
+import time
 
 from PySide6.QtCore import QObject, QSocketNotifier, Signal
 from Xlib import X
 from Xlib.display import Display
 from Xlib.error import BadAccess, CatchError, DisplayError
 from Xlib.ext import ge, xinput
+
+from application_entry import APPLICATION_ID, install_application_entry
 
 USES_PORTAL = os.environ.get("XDG_SESSION_TYPE") == "wayland"
 KEY_NAMES = {"Space": "space", "PgUp": "Prior", "PgDown": "Next", "Ins": "Insert", "Del": "Delete", "Esc": "Escape",
@@ -18,6 +21,7 @@ NUMPAD_KEY_NAMES = {"+": "Add", "-": "Subtract", "*": "Multiply", "/": "Divide",
                     "Enter": "Enter"}
 MODIFIER_MASKS = {"Shift": X.ShiftMask, "Ctrl": X.ControlMask, "Alt": X.Mod1Mask, "Meta": X.Mod4Mask}
 MODIFIER_MASK = sum(MODIFIER_MASKS.values())
+NEW_ENTRY_WAIT_SECONDS = 1
 PORTAL_MODIFIERS = {"Shift": "SHIFT", "Ctrl": "CTRL", "Alt": "ALT", "Meta": "LOGO"}
 
 
@@ -156,21 +160,32 @@ class PortalHotkeys(QObject):
             from jeepney import DBusAddress, MatchRule, new_method_call
             from jeepney.bus_messages import message_bus
             from jeepney.io.blocking import open_dbus_connection
+            entry_changed = install_application_entry()
             connection = self.connection = open_dbus_connection()
             portal = DBusAddress("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Desktop",
                                  "org.freedesktop.portal.GlobalShortcuts")
             for interface in ("Request", "GlobalShortcuts"):
                 rule = MatchRule(type="signal", interface=f"org.freedesktop.portal.{interface}")
                 connection.send_and_get_reply(message_bus.AddMatch(rule))
-            options = {"handle_token": ("s", "pipemixer_create"), "session_handle_token": ("s", "pipemixer")}
-            connection.send(new_method_call(portal, "CreateSession", "a{sv}", (options,)))
         except Exception as error:
             self.failed.emit(f"Hotkeys unavailable: {error}")
             return
 
         def listen():
             session = None
+            script_ids = {}
             try:
+                if entry_changed:
+                    time.sleep(NEW_ENTRY_WAIT_SECONDS)
+                registry = DBusAddress("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Desktop",
+                                       "org.freedesktop.host.portal.Registry")
+                registration = connection.send_and_get_reply(
+                    new_method_call(registry, "Register", "sa{sv}", (APPLICATION_ID, {})))
+                if registration.header.message_type.name == "error":
+                    print(f"PipeMixer could not register its ID: {registration.body}")
+
+                options = {"handle_token": ("s", "pipemixer_create"), "session_handle_token": ("s", "pipemixer")}
+                connection.send(new_method_call(portal, "CreateSession", "a{sv}", (options,)))
                 while True:
                     message = connection.receive()
                     fields, body = message.header.fields, message.body
@@ -186,16 +201,18 @@ class PortalHotkeys(QObject):
                             for script_id, name, sequence, *_ in shortcuts:
                                 modifiers, key = parse(sequence)
                                 trigger = "+".join([*(PORTAL_MODIFIERS[modifier] for modifier in modifiers), key])
+                                shortcut_id = f"{script_id}_{trigger}"
+                                script_ids[shortcut_id] = script_id
                                 entries.append(
-                                    (script_id, {"description": ("s", name), "preferred_trigger": ("s", trigger)})
+                                    (shortcut_id, {"description": ("s", name), "preferred_trigger": ("s", trigger)})
                                 )
                             connection.send(new_method_call(
                                 portal, "BindShortcuts", "oa(sa{sv})sa{sv}",
                                 (session, entries, "", {"handle_token": ("s", "pipemixer_bind")})))
                     elif member == "Activated" and body[0] == session:
-                        self.activated.emit(body[1])
+                        self.activated.emit(script_ids[body[1]])
                     elif member == "Deactivated" and body[0] == session:
-                        self.released.emit(body[1])
+                        self.released.emit(script_ids[body[1]])
             except Exception as error:
                 if self.connection is connection:  # not closed on purpose
                     self.failed.emit(f"Hotkeys unavailable: {error}")

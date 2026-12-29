@@ -1,6 +1,5 @@
 import ctypes
 import subprocess
-import sys
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
@@ -10,6 +9,7 @@ from Xlib import X
 from Xlib.display import Display
 
 import hotkeys
+from application_entry import quoted_launch_command
 from card_controls import ReorderContainer
 from device_widget import DeviceWidget
 from device_dialog import DeviceDialog
@@ -22,7 +22,7 @@ from websocket_control import WebSocketControl
 from x11_window_watcher import X11WindowWatcher
 
 STATUS_MESSAGE_MILLISECONDS = 10000
-DEFAULT_WINDOW_SIZE = (1100, 760)
+DEFAULT_WINDOW_SIZE = (900, 600)
 MAXIMUM_SCREEN_PART = 0.9
 STARTUP_ARGUMENT = "--startup"
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "pipemixer.desktop"
@@ -68,10 +68,10 @@ class MainWindow(QMainWindow):
             ("close_to_tray", "Close to tray", QSystemTrayIcon.isSystemTrayAvailable()),
             ("websocket_control", "Allow control over WebSocket", True),
         ):
-            setting_action = settings_menu.addAction(label if available else f"{label} (not available here)")
+            setting_action = settings_menu.addAction(label)
             setting_action.setCheckable(True)
-            setting_action.setChecked(available and pipewire_manager.store.data[setting_name])
-            setting_action.setEnabled(available)
+            setting_action.setChecked(pipewire_manager.store.data[setting_name])
+            setting_action.setVisible(available)
             setting_action.toggled.connect(
                 lambda checked, setting_name=setting_name: self.change_setting(setting_name, checked)
             )
@@ -235,16 +235,12 @@ class MainWindow(QMainWindow):
         self.pipewire_manager.refresh_ui()
 
     def change_autostart(self, enabled):
-        command = [sys.executable]
-        if not getattr(sys, "frozen", False):
-            command.append(str(Path(__file__).resolve().with_name("main.py")))
-        command.append(STARTUP_ARGUMENT)
-        quoted_command = " ".join(f'"{argument}"' for argument in command)
-
         try:
             if enabled:
                 write_file(
-                    AUTOSTART_PATH, f"[Desktop Entry]\nType=Application\nName=PipeMixer\nExec={quoted_command}\n"
+                    AUTOSTART_PATH,
+                    "[Desktop Entry]\nType=Application\nName=PipeMixer\n"
+                    f"Exec={quoted_launch_command(STARTUP_ARGUMENT)}\n",
                 )
             else:
                 AUTOSTART_PATH.unlink(missing_ok=True)
