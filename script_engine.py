@@ -12,8 +12,11 @@ from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 from priority import LevelListener
 
 INSTRUCTION_LIMIT = 10_000_000
+FREE_CALLS_WITHOUT_WAIT = 200
+CALLS_PER_ADDED_WAIT = 10
 MEMORY_LIMIT_BYTES = 64 * 1024 * 1024
 HELD_CHECK_SECONDS = 0.01
+MINIMUM_WAIT_SECONDS = 0.01
 LEVEL_START_SECONDS = 0.4
 MAXIMUM_SECONDS = 3600
 DEFAULT_DEVICES = {
@@ -496,6 +499,7 @@ class LuaScript:
         self.saved_values = {}
         self.interrupted_values = {}
         self.level_listeners = {}
+        self.calls_without_wait = 0
 
         def guard(function):
             def call(*arguments):
@@ -505,7 +509,15 @@ class LuaScript:
                     result = function(*arguments)
                 except Exception as error:
                     return False, str(error) or type(error).__name__
-                return (True, None, *result) if isinstance(result, Pause) else (True, result)
+                if isinstance(result, Pause):
+                    self.calls_without_wait = 0
+                    return True, None, *result
+
+                self.calls_without_wait += 1
+                needs_wait = self.calls_without_wait > FREE_CALLS_WITHOUT_WAIT and not self.is_loading
+                if needs_wait and self.calls_without_wait % CALLS_PER_ADDED_WAIT == 0:
+                    return True, result, "wait", MINIMUM_WAIT_SECONDS
+                return True, result
 
             return call
 
@@ -527,7 +539,7 @@ class LuaScript:
             "is_hotkey_held": guard(is_hotkey_held),
             "show_message": guard(show_message),
         })
-        load_script, self.defines_function, self.start, self.resume = self.lua.eval(PRELUDE)(
+        load_script, self.defines_function, self.start_function, self.resume = self.lua.eval(PRELUDE)(
             host, INSTRUCTION_LIMIT, HELD_CHECK_SECONDS
         )
         try:
@@ -540,7 +552,11 @@ class LuaScript:
             raise ScriptError(error_message)
 
     def close(self):
-        self.lua = self.defines_function = self.start = self.resume = None
+        self.lua = self.defines_function = self.start_function = self.resume = None
+
+    def start(self, function_name):
+        self.calls_without_wait = 0
+        self.start_function(function_name)
 
     def has_function(self, name):
         """An empty function counts as missing, so an empty released() does not cancel the press."""
@@ -597,4 +613,4 @@ class LuaScript:
         return call_checked(getattr(script_input, name), *arguments)
 
     def wait(self, seconds):
-        return Pause("wait", checked_number(seconds, 0, MAXIMUM_SECONDS))
+        return Pause("wait", checked_number(seconds, MINIMUM_WAIT_SECONDS, MAXIMUM_SECONDS))

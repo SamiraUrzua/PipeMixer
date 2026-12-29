@@ -22,6 +22,7 @@ VIRTUAL_MIC_PREFIX = "pipemixer_mic"
 SOUND_NAME_PREFIX = "pipemixer_sound_"
 SOURCE_MEDIA_CLASSES = ("Audio/Source", "Audio/Source/Virtual", "Stream/Output/Audio")
 MAXIMUM_VOLUME_PERCENT = 150
+MAXIMUM_SOUNDS = 32
 RECONCILE_DELAY_MILLISECONDS = 100
 REFRESH_DELAY_MILLISECONDS = 20
 PULSE_UPDATE_DELAY_MILLISECONDS = 20
@@ -294,6 +295,8 @@ class PipewireManager(QObject):
             raise RuntimeError(f"Sound file not found: {sound_path}")
         if not any(output_id in self.store.outputs and self.active_nodes(output_id) for output_id in output_ids):
             raise RuntimeError(f"No output is available to play {Path(sound_path).name}")
+        if len(self.sounds) >= MAXIMUM_SOUNDS:
+            raise RuntimeError(f"Only {MAXIMUM_SOUNDS} sounds can play at the same time")
 
         node_name = f"{SOUND_NAME_PREFIX}{uuid.uuid4().hex}"
         playback = self.pipewire.play_sound(
