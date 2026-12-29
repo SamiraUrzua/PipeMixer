@@ -11,6 +11,7 @@ from filters_window import FiltersWindow
 from peak_meter import PeakMeter
 from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 from priority_popup import PriorityPopup
+from store import MAXIMUM_NAME_LENGTH
 
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 VOLUME_EDIT_WIDTH = 60
@@ -62,6 +63,7 @@ class DeviceWidget(DraggableFrame):
         self.name_label.setObjectName("deviceName")
         self.name_label.installEventFilter(self)
         self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(MAXIMUM_NAME_LENGTH)
         self.name_edit.installEventFilter(self)
         self.name_edit.editingFinished.connect(self.finish_rename)
         self.name_edit.hide()

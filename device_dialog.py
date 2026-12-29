@@ -1,6 +1,8 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QTabWidget, QVBoxLayout, QWidget
 
+from store import MAXIMUM_NAME_LENGTH
+
 
 class DeviceDialog(QDialog):
     def __init__(self, pipewire_manager, section, parent=None):
@@ -34,6 +36,7 @@ class DeviceDialog(QDialog):
             virtual_mic_layout = QVBoxLayout(virtual_mic_page)
             virtual_mic_layout.addWidget(QLabel("Mic name"))
             self.name_edit = QLineEdit("PipeMixer Mic")
+            self.name_edit.setMaxLength(MAXIMUM_NAME_LENGTH)
             self.name_edit.selectAll()
             self.name_edit.textChanged.connect(self.update_ok_button)
             virtual_mic_layout.addWidget(self.name_edit)

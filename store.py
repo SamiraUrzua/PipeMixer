@@ -16,6 +16,7 @@ SCRIPTS_DIRECTORY = CONFIG_DIRECTORY / "scripts"
 BACKUP_DIRECTORY = CONFIG_DIRECTORY / "backup"
 SCRIPT_FILE_SUFFIX = ".lua"
 SCRIPT_FILE_NAME_LIMIT_BYTES = 200
+MAXIMUM_NAME_LENGTH = 100
 RELEASE_WAITS_LINE = "release_waits = true\n"
 UNSAVED_ITEM_STATE = {"volume": None, "muted": None}
 SCRIPT_DEFAULTS = {"hotkey": "", "hotkey_code": None, "blocks_input": True}

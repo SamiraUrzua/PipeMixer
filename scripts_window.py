@@ -10,7 +10,7 @@ from filters_window import SECTION_GAP
 from hotkeys import MODIFIER_MASK, MODIFIER_MASKS, USES_PORTAL
 from script_editor import ScriptEditor
 from script_engine import ScriptError, syntax_error
-from store import SCRIPT_FILE_SUFFIX, SCRIPTS_DIRECTORY, read_script_file, script_file_content, write_file
+from store import MAXIMUM_NAME_LENGTH, SCRIPT_FILE_SUFFIX, SCRIPTS_DIRECTORY, read_script_file, script_file_content, write_file
 
 SCRIPT_FILE_FILTER = f"Lua scripts (*{SCRIPT_FILE_SUFFIX})"
 MODIFIER_KEYS = (
@@ -158,6 +158,7 @@ class ScriptsWindow(QWidget):
         layout.addWidget(main_splitter, 1)
 
         self.name_edit = QLineEdit()
+        self.name_edit.setMaxLength(MAXIMUM_NAME_LENGTH)
         self.name_edit.setPlaceholderText("Name")
         self.name_edit.editingFinished.connect(self.rename_script)
         self.hotkey_edit = HotkeyEdit()

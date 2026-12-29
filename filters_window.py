@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDoubleSpinBox, 
 import filters
 from peak_meter import PeakMeter
 from spectrum_analyzer import SpectrumAnalyzer
+from store import MAXIMUM_NAME_LENGTH
 
 STEPS = 1000
 FILTER_LIST_WIDTH = 320
@@ -389,7 +390,7 @@ class FiltersWindow(QWidget):
             self, "Rename filter", f"Name for {original_title}\nLeave it empty to use the original name",
             text=filters.filter_title(entry),
         )
-        name = name.strip()
+        name = name.strip()[:MAXIMUM_NAME_LENGTH]
         if name == original_title:
             name = ""
         if accepted and name != entry.get("name", ""):
