@@ -65,7 +65,7 @@ class PipewireManager(QObject):
         self.sink_ports = {}
         self.sounds = {}
         self.controlled_players = {}
-        self.new_virtual_mics = {}
+        self.restored_virtual_mics = set()
         self.reported_waiting = False
 
         self.reconcile_timer = self.create_timer(RECONCILE_DELAY_MILLISECONDS, self.reconcile)
@@ -113,7 +113,10 @@ class PipewireManager(QObject):
         self.update_from_pulse()
 
     def handle_disconnected(self):
-        for cache in (self.nodes, self.ports, self.links, self.running_node_ids, self.default_node_names, self.sink_ports):
+        for cache in (
+            self.nodes, self.ports, self.links, self.running_node_ids, self.default_node_names, self.sink_ports,
+            self.restored_virtual_mics,
+        ):
             cache.clear()
         self.changed.emit()
         AudioTap.close_all()
@@ -156,14 +159,15 @@ class PipewireManager(QObject):
 
         for item_id in self.store.items:
             for node_id in self.active_nodes(item_id):
-                volume_state = self.pulse.volume_state(self.pulse_index(node_id))
+                pulse_index = self.pulse_index(node_id)
+                volume_state = self.pulse.volume_state(pulse_index)
                 if volume_state is not None:
                     volume, muted = volume_state
-                    new_virtual_mic = self.new_virtual_mics.get(self.nodes[node_id]["node.name"])
-                    if new_virtual_mic is not None and node_id not in new_virtual_mic["replaced_node_ids"]:
-                        volume = new_virtual_mic["volume"]
-                        self.pulse.set_volume(self.pulse_index(node_id), volume)
-                        del self.new_virtual_mics[self.nodes[node_id]["node.name"]]
+                    item = self.store.items[item_id]
+                    if item.get("is_virtual") and pulse_index not in self.restored_virtual_mics:
+                        self.restored_virtual_mics.add(pulse_index)
+                        volume = item.get("saved_volume", volume or 1)
+                        self.pulse.set_volume(pulse_index, volume)
                     self.store.set_volume_state(item_id, volume, muted)
                     break
 
@@ -277,7 +281,7 @@ class PipewireManager(QObject):
     def set_volume(self, item_id, volume):
         node_ids = self.active_nodes(item_id)
         if node_ids:
-            self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"])
+            self.store.set_volume_state(item_id, volume, self.store.items[item_id]["muted"], was_chosen=True)
             for node_id in node_ids:
                 self.pulse.set_volume(self.pulse_index(node_id), volume)
         self.refresh_ui()
@@ -495,7 +499,7 @@ class PipewireManager(QObject):
 
     def add_virtual_mic(self, display_name):
         node_name = f"{VIRTUAL_MIC_PREFIX}_{uuid.uuid4().hex[:8]}"
-        self.write_virtual_mic(node_name, display_name, 1)
+        self.write_virtual_mic(node_name, display_name)
         icon = FALLBACK_ICONS_BY_MEDIA_CLASS["Audio/Source/Virtual"]
         self.store.add_item("outputs", node_name, display_name, icon, is_virtual=True)
         self.refresh_ui()
@@ -503,8 +507,7 @@ class PipewireManager(QObject):
     def virtual_mic_configuration_path(self, node_name):
         return VIRTUAL_MIC_CONFIGURATION_DIRECTORY / f"{node_name}.conf"
 
-    def write_virtual_mic(self, node_name, display_name, volume):
-        self.new_virtual_mics[node_name] = {"volume": volume, "replaced_node_ids": self.nodes_named(node_name)}
+    def write_virtual_mic(self, node_name, display_name):
         properties = {
             "factory.name": "support.null-audio-sink",
             "node.name": node_name,
@@ -552,7 +555,7 @@ class PipewireManager(QObject):
         if item.get("is_virtual") and item["display_name"] != display_name:
             for node_id in self.nodes_for_item(item_id):
                 self.pipewire.destroy_object(node_id)
-            self.write_virtual_mic(item["node_name"], display_name, item["volume"] or 1)
+            self.write_virtual_mic(item["node_name"], display_name)
 
         self.store.rename_item(item_id, display_name)
         self.refresh_ui()

@@ -2,7 +2,7 @@ import re
 from pathlib import Path
 
 from PySide6.QtCore import Property, QEvent, QPoint, QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget
 
 import filters
@@ -15,10 +15,17 @@ from store import MAXIMUM_NAME_LENGTH
 
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 VOLUME_EDIT_WIDTH = 60
+MINIMUM_ICON_LIGHTNESS = 60
 
 
 def load_icon(icon_name, icon_size):
     pixmap = QIcon.fromTheme(icon_name).pixmap(icon_size, icon_size)
+    if not pixmap.isNull() and (Path(__file__).with_name("icons") / f"{icon_name}.svg").exists():
+        average_color = pixmap.toImage().scaled(
+            1, 1, mode=Qt.TransformationMode.SmoothTransformation
+        ).pixelColor(0, 0)
+        if average_color.lightness() < MINIMUM_ICON_LIGHTNESS:
+            pixmap = QPixmap()
     for bundled_name in (icon_name, "application-x-executable"):
         bundled_path = Path(__file__).with_name("icons") / f"{bundled_name}.svg"
         if pixmap.isNull() and bundled_path.exists():
