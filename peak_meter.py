@@ -5,13 +5,16 @@ from PySide6.QtCore import QRectF, QTimer
 from PySide6.QtGui import QColor, QPainter, QPen
 
 from audio_tap import FRAME_MILLISECONDS, AudioTapWidget
+from theme import theme
 
 MINIMUM_DECIBELS = -60
-ZONES = ((MINIMUM_DECIBELS, -18, QColor("#2ecc71")), (-18, -6, QColor("#f1c40f")), (-6, 0, QColor("#e74c3c")))
+ZONES = ((MINIMUM_DECIBELS, -18, "meter_safe"), (-18, -6, "meter_loud"), (-6, 0, "meter_high"))
 FALL_DECIBELS_PER_SECOND = 24
 PEAK_HOLD_SECONDS = 1.5
 CLIP_HOLD_SECONDS = 2
 PAUSE_DELAY_MILLISECONDS = 3000
+DARK_THEME_UNLIT_ALPHA = 50
+LIGHT_THEME_UNLIT_ALPHA = 165
 
 
 class PeakMeter(AudioTapWidget):
@@ -70,13 +73,15 @@ class PeakMeter(AudioTapWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.fillRect(self.rect(), theme.color("meter_background"))
         pixels_per_decibel = self.width() / -MINIMUM_DECIBELS
 
-        for start, end, color in ZONES:
+        for start, end, color_name in ZONES:
+            color = theme.color(color_name)
             left = (start - MINIMUM_DECIBELS) * pixels_per_decibel
-            dim_color = QColor(color)
-            dim_color.setAlpha(50)
-            painter.fillRect(QRectF(left, 0, (end - start) * pixels_per_decibel, self.height()), dim_color)
+            unlit_color = QColor(color)
+            unlit_color.setAlpha(LIGHT_THEME_UNLIT_ALPHA if theme.is_light else DARK_THEME_UNLIT_ALPHA)
+            painter.fillRect(QRectF(left, 0, (end - start) * pixels_per_decibel, self.height()), unlit_color)
 
             lit_width = (min(self.level, end) - start) * pixels_per_decibel
             if lit_width > 0:
@@ -86,7 +91,7 @@ class PeakMeter(AudioTapWidget):
                 painter.fillRect(QRectF(held_position - 2, 0, 2, self.height()), color)
 
         if time.monotonic() < self.clipped_until:
-            painter.fillRect(QRectF(self.width() - 8, 0, 8, self.height()), QColor("#ff0000"))
+            painter.fillRect(QRectF(self.width() - 8, 0, 8, self.height()), theme.color("meter_clipped"))
 
         if self.muted:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)

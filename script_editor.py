@@ -11,6 +11,7 @@ from script_engine import DEFAULT_DEVICES
 from script_lines import (FIELDS, INDENT, KEYWORDS, LINE_KINDS, RESERVED_NAMES, code_from_words, indent_lines,
                           is_definition, quote, read_definitions, read_line, rename_variable, split_indentation,
                           words_from_code)
+from theme import theme
 
 SAVE_DELAY_MILLISECONDS = 500
 DEFINITION_BOX_PADDING = 40
@@ -21,22 +22,15 @@ MINIMUM_FONT_SIZE = 8
 MAXIMUM_FONT_SIZE = 32
 WHEEL_STEP = 120
 SOUND_FILE_FILTER = "Sounds (*.wav *.flac *.ogg *.oga *.opus *.mp3 *.aiff *.aif);;All files (*)"
-ERROR_COLOR = "#4a2329"
 BLOCK_KINDS = ("function", "if", "for", "while")
-BLOCK_COLOR = "#c792ea"
-ACTION_COLOR = "#8b93ff"
-NUMBER_COLOR = "#f0a868"
-NAME_COLOR = "#7fd1a0"
-COMMENT_COLOR = "#6d7690"
-STRING_COLOR = "#e0c97a"
 COLOR_RULES = (
-    (rf"\b(?:{'|'.join(sorted(KEYWORDS))})\b", BLOCK_COLOR),
-    (r"\b(?:input|hotkey|wait|print|pressed|released)\b", ACTION_COLOR),
-    (r"(?<=\w[.:])[A-Za-z_]\w*", ACTION_COLOR),
-    (r"^\s*[A-Z][a-z]+(?: on| off)?\b", ACTION_COLOR),
-    (r"(?<== )(?:settings|volume)\b", ACTION_COLOR),
-    (r"\b(?:\d+(?:\.\d+)?|true|false|nil)\b", NUMBER_COLOR),
-    (r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", STRING_COLOR),
+    (rf"\b(?:{'|'.join(sorted(KEYWORDS))})\b", "syntax_block"),
+    (r"\b(?:input|hotkey|wait|print|pressed|released)\b", "syntax_action"),
+    (r"(?<=\w[.:])[A-Za-z_]\w*", "syntax_action"),
+    (r"^\s*[A-Z][a-z]+(?: on| off)?\b", "syntax_action"),
+    (r"(?<== )(?:settings|volume)\b", "syntax_action"),
+    (r"\b(?:\d+(?:\.\d+)?|true|false|nil)\b", "syntax_number"),
+    (r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'", "syntax_string"),
 )
 
 
@@ -233,7 +227,7 @@ class LineDialog(QDialog):
 class ScriptHighlighter(QSyntaxHighlighter):
     def __init__(self, document):
         super().__init__(document)
-        self.rules = [(QRegularExpression(pattern), QColor(color)) for pattern, color in COLOR_RULES]
+        self.rules = [(QRegularExpression(pattern), color_name) for pattern, color_name in COLOR_RULES]
         self.names = []
         self.hidden_format = QTextCharFormat()
         self.hidden_format.setForeground(QColor(Qt.GlobalColor.transparent))
@@ -248,14 +242,15 @@ class ScriptHighlighter(QSyntaxHighlighter):
     def highlightBlock(self, text):
         rules = list(self.rules)
         if self.names:
-            rules.insert(0, (QRegularExpression(rf"\b(?:{'|'.join(self.names)})\b"), QColor(NAME_COLOR)))
-        for expression, color in rules:
+            rules.insert(0, (QRegularExpression(rf"\b(?:{'|'.join(self.names)})\b"), "syntax_name"))
+        for expression, color_name in rules:
+            color = theme.color(color_name)
             matches = expression.globalMatch(text)
             while matches.hasNext():
                 match = matches.next()
                 self.setFormat(match.capturedStart(), match.capturedLength(), color)
         comment_start = self.code_part.match(text).capturedLength()
-        self.setFormat(comment_start, len(text) - comment_start, QColor(COMMENT_COLOR))
+        self.setFormat(comment_start, len(text) - comment_start, theme.color("syntax_comment"))
         if is_definition(read_line(text)):
             hidden_start = text.index("=") + 1
             self.setFormat(hidden_start, len(text) - hidden_start, self.hidden_format)
@@ -280,6 +275,7 @@ class ScriptEditor(QPlainTextEdit):
         self.is_simple = manager.store.data["simple_scripts"]
         self.is_undoing = False
         self.current_row = 0
+        self.error_line = None
         self.row_names = []
         self.shown_definitions = []
         self.definition_boxes = {}
@@ -293,6 +289,7 @@ class ScriptEditor(QPlainTextEdit):
         self.cursorPositionChanged.connect(self.follow_cursor)
         self.updateRequest.connect(self.place_definition_boxes)
         manager.changed.connect(self.refresh_choices)
+        theme.changed.connect(self.refresh_colors)
         self.wheel_distance = 0
         self.set_font_size(DEFAULT_FONT_SIZE)
 
@@ -303,6 +300,10 @@ class ScriptEditor(QPlainTextEdit):
     def refresh_choices(self):
         if self.isVisible():
             self.update_definition_boxes()
+
+    def refresh_colors(self):
+        self.highlighter.rehighlight()
+        self.show_error(self.error_line)
 
     def set_font_size(self, font_size):
         self.font_size = min(max(font_size, MINIMUM_FONT_SIZE), MAXIMUM_FONT_SIZE)
@@ -501,10 +502,11 @@ class ScriptEditor(QPlainTextEdit):
         self.replace_lines(row, row + 1, [code_line])
 
     def show_error(self, error_line):
+        self.error_line = error_line
         selections = []
         if error_line is not None:
             selection = QTextEdit.ExtraSelection()
-            selection.format.setBackground(QColor(ERROR_COLOR))
+            selection.format.setBackground(theme.color("error_line"))
             selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
             selection.cursor = QTextCursor(self.document().findBlockByNumber(error_line - 1))
             selections.append(selection)

@@ -3,7 +3,7 @@ import re
 import time
 
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QShortcut
+from PySide6.QtGui import QKeySequence, QPainter, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea,
                                QSlider, QSplitter, QVBoxLayout, QWidget)
@@ -12,6 +12,7 @@ import filters
 from peak_meter import PeakMeter
 from spectrum_analyzer import SpectrumAnalyzer
 from store import MAXIMUM_NAME_LENGTH
+from theme import theme
 
 STEPS = 1000
 FILTER_LIST_WIDTH = 320
@@ -21,7 +22,6 @@ SECTION_GAP = 8
 UNDO_LIMIT = 200
 EDIT_MERGE_SECONDS = 1
 SHOWN_IGNORED_LINES = 10
-SELECTION_COLOR = "#343a63"
 SELECTION_PADDING = 3
 DRAG_SCROLL_MARGIN = 40
 
@@ -129,7 +129,7 @@ class SettingsPanel(QWidget):
             row_area = self.row_widgets[row].geometry()
             painter.fillRect(
                 0, row_area.top() - SELECTION_PADDING, self.width(), row_area.height() + 2 * SELECTION_PADDING,
-                QColor(SELECTION_COLOR),
+                theme.color("selection"),
             )
 
 

@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 
 from audio_bindings import SAMPLE_RATE
 from audio_tap import FRAME_MILLISECONDS, AudioTapWidget
+from theme import theme
 
 FFT_SIZE = 8192
 MINIMUM_FREQUENCY = 20
@@ -18,6 +19,7 @@ TOP_MARGIN = 8
 BOTTOM_MARGIN = 20
 MINIMUM_HEIGHT = 120
 READOUT_WIDTH = 100
+LIGHT_THEME_LINE_BRIGHTNESS = 0.7
 DECIBEL_GRID_LINES = (0, -20, -40, -60, -80)
 FREQUENCY_GRID_LINES = ((50, "50"), (100, "100"), (200, "200"), (500, "500"), (1000, "1k"), (2000, "2k"), (5000, "5k"), (10000, "10k"))
 
@@ -81,7 +83,7 @@ class SpectrumAnalyzer(AudioTapWidget):
         plot_area = QRectF(
             LEFT_MARGIN, TOP_MARGIN, self.width() - LEFT_MARGIN - RIGHT_MARGIN, self.height() - TOP_MARGIN - BOTTOM_MARGIN
         )
-        painter.fillRect(plot_area, QColor("#181b23"))
+        painter.fillRect(plot_area, theme.color("card"))
         pixels_per_decibel = plot_area.height() / -MINIMUM_DECIBELS
         frequency_range = math.log(MAXIMUM_FREQUENCY / MINIMUM_FREQUENCY)
 
@@ -91,9 +93,9 @@ class SpectrumAnalyzer(AudioTapWidget):
 
         for decibels in DECIBEL_GRID_LINES:
             line_height = plot_area.top() - decibels * pixels_per_decibel
-            painter.setPen(QColor("#2c3140"))
+            painter.setPen(theme.color("border"))
             painter.drawLine(QPointF(plot_area.left(), line_height), QPointF(plot_area.right(), line_height))
-            painter.setPen(QColor("#9aa2b5"))
+            painter.setPen(theme.color("muted_text"))
             painter.drawText(
                 QRectF(0, line_height - 7, LEFT_MARGIN - 6, 14),
                 Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
@@ -102,9 +104,9 @@ class SpectrumAnalyzer(AudioTapWidget):
 
         for frequency, label in FREQUENCY_GRID_LINES:
             line_position = plot_area.left() + math.log(frequency / MINIMUM_FREQUENCY) / frequency_range * plot_area.width()
-            painter.setPen(QColor("#2c3140"))
+            painter.setPen(theme.color("border"))
             painter.drawLine(QPointF(line_position, plot_area.top()), QPointF(line_position, plot_area.bottom()))
-            painter.setPen(QColor("#9aa2b5"))
+            painter.setPen(theme.color("muted_text"))
             painter.drawText(
                 QRectF(line_position - 20, plot_area.bottom() + 4, 40, 14), Qt.AlignmentFlag.AlignCenter, label
             )
@@ -113,12 +115,13 @@ class SpectrumAnalyzer(AudioTapWidget):
         columns = (plot_area.left() + self.line_positions * plot_area.width()).astype(int)
         line_columns, first_bins = numpy.unique(columns, return_index=True)
         column_levels = numpy.maximum.reduceat(self.band_levels, first_bins)
+        line_brightness = LIGHT_THEME_LINE_BRIGHTNESS if theme.is_light else 1.0
         for column, level in zip(line_columns.tolist(), column_levels.tolist()):
             if level > MINIMUM_DECIBELS:
                 line_top = plot_area.bottom() - (level - MINIMUM_DECIBELS) * pixels_per_decibel
                 # Red for low frequencies through to violet for high ones, like visible light
                 position = min(max((column - plot_area.left()) / plot_area.width(), 0.0), 1.0)
-                painter.setPen(QPen(QColor.fromHsvF(0.78 * position, 0.9, 1.0), 1))
+                painter.setPen(QPen(QColor.fromHsvF(0.78 * position, 0.9, line_brightness), 1))
                 painter.drawLine(QPointF(column + 0.5, plot_area.bottom()), QPointF(column + 0.5, line_top))
 
         marker = self.hover_position
@@ -137,10 +140,10 @@ class SpectrumAnalyzer(AudioTapWidget):
             if level > MINIMUM_DECIBELS:
                 text += f"  {level:.0f} dB"
 
-        painter.setPen(QColor("#ffffff"))
+        painter.setPen(theme.color("strong_text"))
         painter.drawLine(QPointF(marker, plot_area.top()), QPointF(marker, plot_area.bottom()))
         fits_on_the_right = marker + 4 + READOUT_WIDTH <= plot_area.right()
         label_left = marker + 4 if fits_on_the_right else marker - 4 - READOUT_WIDTH
         label_area = QRectF(label_left, plot_area.top() + 4, READOUT_WIDTH, 16)
-        painter.fillRect(label_area, QColor("#2c3140"))
+        painter.fillRect(label_area, theme.color("border"))
         painter.drawText(label_area, Qt.AlignmentFlag.AlignCenter, text)

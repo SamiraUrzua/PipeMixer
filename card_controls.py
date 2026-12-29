@@ -1,10 +1,22 @@
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSize, Qt
-from PySide6.QtGui import QIcon, QPainter
+from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QMenu, QPushButton, QSizePolicy, QSlider, QStyle, QStyleOptionSlider, QVBoxLayout, QWidget
 
+from theme import theme
+
 DRAG_SCROLL_MARGIN = 40
+MUTE_ICON_SIZE = 22
+
+
+def tinted_pixmap(pixmap, color):
+    tinted = QPixmap(pixmap)
+    painter = QPainter(tinted)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    painter.fillRect(tinted.rect(), color)
+    painter.end()
+    return tinted
 
 
 class ElidedLabel(QLabel):
@@ -61,17 +73,23 @@ class CheckMenu(QMenu):
 class MuteButton(QPushButton):
     def __init__(self):
         super().__init__()
-        icons_directory = Path(__file__).with_name("icons")
-        speaker_icon = QIcon()
-        speaker_icon.addFile(str(icons_directory / "speaker.svg"), state=QIcon.State.Off)
-        speaker_icon.addFile(str(icons_directory / "speaker_muted.svg"), state=QIcon.State.On)
-        self.setIcon(speaker_icon)
-        self.setIconSize(QSize(22, 22))
+        self.show_icons()
+        self.setIconSize(QSize(MUTE_ICON_SIZE, MUTE_ICON_SIZE))
         self.setObjectName("muteButton")
         self.setAccessibleName("Mute")
         self.setToolTip("Mute")
         self.setCheckable(True)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+
+    def show_icons(self):
+        speaker_icon = QIcon()
+        for icon_name, state in (("speaker", QIcon.State.Off), ("speaker_muted", QIcon.State.On)):
+            icon_path = Path(__file__).with_name("icons") / f"{icon_name}.svg"
+            pixmap = QIcon(str(icon_path)).pixmap(MUTE_ICON_SIZE, MUTE_ICON_SIZE)
+            if theme.is_light and state == QIcon.State.Off:
+                pixmap = tinted_pixmap(pixmap, theme.color("text"))
+            speaker_icon.addPixmap(pixmap, state=state)
+        self.setIcon(speaker_icon)
 
 
 class DraggableFrame(QFrame):

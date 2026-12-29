@@ -12,11 +12,11 @@ if sys.argv[1:] == [SCAN_ARGUMENT]:
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 from PySide6.QtCore import QLockFile, QTimer
-from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from application_entry import APPLICATION_ID, is_application_entry_installed
 from remote_control import SERVER_NAME, InstanceServer, run_command, show_running_instance
+from theme import theme
 
 TRAY_WAIT_MILLISECONDS = 10000
 OTHER_INSTANCE_WAIT_SECONDS = 5
@@ -50,33 +50,8 @@ if not instance_lock.tryLock(0) and instance_lock.error() == QLockFile.LockError
 instance_server = InstanceServer()
 
 application.setStyle("Fusion")
-palette = QPalette()
-for color_role, color in (
-    (QPalette.ColorRole.Window, "#0f1116"),
-    (QPalette.ColorRole.WindowText, "#e8eaf0"),
-    (QPalette.ColorRole.Base, "#181b23"),
-    (QPalette.ColorRole.AlternateBase, "#222633"),
-    (QPalette.ColorRole.Text, "#e8eaf0"),
-    (QPalette.ColorRole.PlaceholderText, "#9aa2b5"),
-    (QPalette.ColorRole.Button, "#222633"),
-    (QPalette.ColorRole.ButtonText, "#e8eaf0"),
-    (QPalette.ColorRole.BrightText, "#ffffff"),
-    (QPalette.ColorRole.Light, "#414860"),
-    (QPalette.ColorRole.Midlight, "#2b3040"),
-    (QPalette.ColorRole.Mid, "#2c3140"),
-    (QPalette.ColorRole.Dark, "#0b0d11"),
-    (QPalette.ColorRole.Shadow, "#000000"),
-    (QPalette.ColorRole.Highlight, "#8b93ff"),
-    (QPalette.ColorRole.HighlightedText, "#0f1116"),
-    (QPalette.ColorRole.ToolTipBase, "#222633"),
-    (QPalette.ColorRole.ToolTipText, "#e8eaf0"),
-    (QPalette.ColorRole.Link, "#8b93ff"),
-):
-    palette.setColor(color_role, QColor(color))
-for color_role in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
-    palette.setColor(QPalette.ColorGroup.Disabled, color_role, QColor("#5d657a"))
-application.setPalette(palette)
-application.setStyleSheet(Path(__file__).with_name("style.qss").read_text())
+application.styleHints().colorSchemeChanged.connect(theme.apply)
+theme.apply()
 
 try:
     from main_window import STARTUP_ARGUMENT, MainWindow
@@ -89,6 +64,7 @@ except (ImportError, OSError) as error:
 settings_message = os.environ.pop(SETTINGS_MESSAGE_VARIABLE, None)
 try:
     pipewire_manager = PipewireManager()
+    theme.choose(pipewire_manager.store.data["theme"])
     main_window = MainWindow(pipewire_manager)
 except Exception as error:
     if not STORE_PATH.is_file():

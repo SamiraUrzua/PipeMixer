@@ -70,6 +70,7 @@ class Store:
             "sources": {},
             "outputs": {},
             "simple_scripts": True,
+            "theme": "system",
             "sounds": {},
             "window_size": None,
             "window_maximized": False,

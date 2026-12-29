@@ -3,7 +3,7 @@ import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer
-from PySide6.QtGui import QGuiApplication, QIcon, QRegion
+from PySide6.QtGui import QActionGroup, QGuiApplication, QIcon, QRegion
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSystemTrayIcon, QVBoxLayout, QWidget
 from Xlib import X
 from Xlib.display import Display
@@ -18,6 +18,7 @@ from filters_manager_window import FiltersManagerWindow
 from scripts import ScriptRunner
 from scripts_window import ScriptsWindow
 from store import write_file
+from theme import theme
 from websocket_control import WebSocketControl
 from x11_window_watcher import X11WindowWatcher
 
@@ -25,6 +26,7 @@ STATUS_MESSAGE_MILLISECONDS = 10000
 DEFAULT_WINDOW_SIZE = (900, 600)
 MAXIMUM_SCREEN_PART = 0.9
 STARTUP_ARGUMENT = "--startup"
+THEME_CHOICES = {"system": "System", "light": "Light", "dark": "Dark"}
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "pipemixer.desktop"
 
 
@@ -75,6 +77,16 @@ class MainWindow(QMainWindow):
             setting_action.toggled.connect(
                 lambda checked, setting_name=setting_name: self.change_setting(setting_name, checked)
             )
+
+        theme_menu = settings_menu.addMenu("Theme")
+        theme_menu.setObjectName("settingsMenu")
+        theme_actions = QActionGroup(self)
+        for choice, label in THEME_CHOICES.items():
+            theme_action = theme_menu.addAction(label)
+            theme_action.setCheckable(True)
+            theme_action.setChecked(pipewire_manager.store.data["theme"] == choice)
+            theme_action.triggered.connect(lambda _, choice=choice: self.change_theme(choice))
+            theme_actions.addAction(theme_action)
 
         self.autostart_action = settings_menu.addAction("Open on system startup")
         self.autostart_action.setCheckable(True)
@@ -233,6 +245,10 @@ class MainWindow(QMainWindow):
         if setting_name == "websocket_control":
             self.websocket_control.set_enabled(value)
         self.pipewire_manager.refresh_ui()
+
+    def change_theme(self, choice):
+        self.pipewire_manager.store.set_setting("theme", choice)
+        theme.choose(choice)
 
     def change_autostart(self, enabled):
         try:

@@ -1,9 +1,10 @@
 from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QPainter, QPalette
+from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QFrame, QGridLayout, QLabel, QListWidget, QListWidgetItem, QSlider, QVBoxLayout
 
 from audio_tap import FRAME_MILLISECONDS
 from peak_meter import MINIMUM_DECIBELS, PeakMeter
+from theme import theme
 
 POPUP_WIDTH = 380
 SOURCE_LIST_HEIGHT = 160
@@ -26,7 +27,7 @@ class TriggerMeter(PeakMeter):
         trigger_position = self.width() * (self.trigger_level - MINIMUM_DECIBELS) / -MINIMUM_DECIBELS
         line_left = min(max(trigger_position - 1, 0), self.width() - 2)
         painter.fillRect(
-            QRectF(line_left, 0, 2, self.height()), self.palette().color(QPalette.ColorRole.WindowText)
+            QRectF(line_left, 0, 2, self.height()), theme.color("meter_marker")
         )
 
 

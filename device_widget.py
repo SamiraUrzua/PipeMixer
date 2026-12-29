@@ -6,30 +6,40 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSizePolicy, QStyle, QToolButton, QVBoxLayout, QWidget
 
 import filters
-from card_controls import CheckMenu, DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider
+from card_controls import CheckMenu, DraggableFrame, ElidedLabel, MuteButton, ReorderContainer, VolumeSlider, tinted_pixmap
 from filters_window import FiltersWindow
 from peak_meter import PeakMeter
 from pipewire_manager import MAXIMUM_VOLUME_PERCENT
 from priority_popup import PriorityPopup
 from store import MAXIMUM_NAME_LENGTH
+from theme import theme
 
 VOLUME_SEND_INTERVAL_MILLISECONDS = 50
 VOLUME_EDIT_WIDTH = 60
 MINIMUM_ICON_LIGHTNESS = 60
+MAXIMUM_ICON_LIGHTNESS = 150
+
+
+def is_hard_to_see(pixmap):
+    average_color = pixmap.toImage().scaled(
+        1, 1, mode=Qt.TransformationMode.SmoothTransformation
+    ).pixelColor(0, 0)
+    if theme.is_light:
+        return average_color.lightness() > MAXIMUM_ICON_LIGHTNESS
+    return average_color.lightness() < MINIMUM_ICON_LIGHTNESS
 
 
 def load_icon(icon_name, icon_size):
     pixmap = QIcon.fromTheme(icon_name).pixmap(icon_size, icon_size)
     if not pixmap.isNull() and (Path(__file__).with_name("icons") / f"{icon_name}.svg").exists():
-        average_color = pixmap.toImage().scaled(
-            1, 1, mode=Qt.TransformationMode.SmoothTransformation
-        ).pixelColor(0, 0)
-        if average_color.lightness() < MINIMUM_ICON_LIGHTNESS:
+        if is_hard_to_see(pixmap):
             pixmap = QPixmap()
     for bundled_name in (icon_name, "application-x-executable"):
         bundled_path = Path(__file__).with_name("icons") / f"{bundled_name}.svg"
         if pixmap.isNull() and bundled_path.exists():
             pixmap = QIcon(str(bundled_path)).pixmap(icon_size, icon_size)
+            if theme.is_light and is_hard_to_see(pixmap):
+                pixmap = tinted_pixmap(pixmap, theme.color("text"))
     return pixmap
 
 
@@ -181,6 +191,12 @@ class DeviceWidget(DraggableFrame):
         self.rows_layout.setSpacing(4)
         card_layout.addWidget(self.rows_container)
 
+        theme.changed.connect(self.refresh_icons)
+        self.refresh()
+
+    def refresh_icons(self):
+        self.mute_button.show_icons()
+        self.shown_rows = None
         self.refresh()
 
     def refresh(self):
